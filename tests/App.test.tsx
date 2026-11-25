@@ -28,9 +28,15 @@ vi.mock('../src/api/auth', () => ({
   authenticatePin: vi.fn(),
 }));
 
-vi.mock('../src/api/items', () => ({
-  fetchMediaItem: vi.fn(),
-}));
+vi.mock('../src/api/items', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/items')>('../src/api/items');
+  return {
+    ...actual,
+    fetchMediaItem: vi.fn(),
+    autoEnrichMediaItem: vi.fn().mockResolvedValue({ status: 'skipped', details: { id: 0 } }),
+    enqueueAutoEnrichBatch: vi.fn().mockResolvedValue(undefined),
+  };
+});
 
 vi.mock('../src/api/screens', () => ({
   fetchScreens: vi.fn(),

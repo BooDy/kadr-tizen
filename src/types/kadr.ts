@@ -68,6 +68,7 @@ export interface MediaItemDetail {
   media_type?: string;
   resolution?: string;
   poster_url?: string;
+  poster_is_placeholder?: boolean;
   backdrop_url?: string;
   release_year?: number;
   technical?: {
@@ -164,6 +165,7 @@ export interface SearchResultItem {
   release_year?: number | null;
   overview?: string | null;
   poster_url: string;
+  poster_is_placeholder?: boolean;
   backdrop_url?: string | null;
   badge?: string | null;
   rating?: number | null;
