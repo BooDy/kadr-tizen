@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { ApiClient } from '../api/client';
 import { fetchLibraryFolders } from '../api/folders';
+import { collectCardsNeedingEnrich, enqueueAutoEnrichBatch } from '../api/items';
 import { FolderImage, LibraryFolderResponse } from '../types/kadr';
 import { useFocusContext } from '../navigation/FocusContext';
 import { useFocusable } from '../navigation/useFocusable';
@@ -917,6 +918,14 @@ export function FolderBrowserModal({
       isMounted = false;
     };
   }, [client, libraryId, currentPath, isOpen, refreshKey]);
+
+  useEffect(() => {
+    if (!isOpen || isLocked || !folderData?.items?.length) return;
+    const ids = collectCardsNeedingEnrich(folderData.items);
+    if (ids.length > 0) {
+      void enqueueAutoEnrichBatch(client, ids);
+    }
+  }, [isOpen, isLocked, folderData, client]);
 
   const prevLibraryIdRef = useRef(libraryId);
   const prevIsOpenRef = useRef(isOpen);

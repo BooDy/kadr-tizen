@@ -1,8 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FocusProvider, useFocusContext } from '../src/navigation/FocusContext';
+import App from '../src/App';
+import { BrowseScreen } from '../src/screens/BrowseScreen';
+import { FolderBrowserModal } from '../src/screens/FolderBrowserModal';
+import { SearchView } from '../src/screens/SearchView';
 import { ItemDetailModal } from '../src/screens/ItemDetailModal';
 import { ApiClient } from '../src/api/client';
+import * as authApi from '../src/api/auth';
+import * as discoveryApi from '../src/api/discovery';
+import * as eventsApi from '../src/api/events';
+import * as foldersApi from '../src/api/folders';
+import * as librariesApi from '../src/api/libraries';
+import * as playlistsApi from '../src/api/playlists';
+import * as screensApi from '../src/api/screens';
+import * as searchApi from '../src/api/search';
+import * as itemsApi from '../src/api/items';
 import {
   MediaItemDetail,
   normalizeMediaItemDetail,
@@ -11,6 +24,7 @@ import {
   enqueueAutoEnrichBatch,
   resetAutoEnrichSessionCache,
 } from '../src/api/items';
+import { ScreenLayout } from '../src/types/ast';
 import { TVKeys } from '../src/navigation/keys';
 
 function FocusProbe() {
@@ -569,6 +583,617 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
       fetchSpy.mockRejectedValueOnce(new Error('Offline'));
       resetAutoEnrichSessionCache();
       await expect(enqueueAutoEnrichBatch(client, [1, 2])).resolves.toBeUndefined();
+    });
+  });
+
+  describe('Shelf batch self-healing, flicker-free BrowseScreen refresh & App SSE wiring', () => {
+    beforeEach(() => {
+      localStorage.clear();
+      searchApi.resetSavedSearchState();
+    });
+
+    it('queues POST /api/v1/items/auto-enrich-batch with only eligible movie/show/anime IDs on BrowseScreen and deduplicates across re-renders', async () => {
+      const client = new ApiClient('http://localhost:8492');
+      const fetchSpy = vi.spyOn(client, 'fetch').mockResolvedValue({ queued: 1 });
+
+      vi.spyOn(screensApi, 'fetchScreens').mockResolvedValue([{ id: 'home', title: 'Home' }]);
+      vi.spyOn(librariesApi, 'fetchLibraries').mockResolvedValue([]);
+
+      const layoutWithPlaceholderAndMusic: ScreenLayout = {
+        id: 'home',
+        title: 'Home',
+        widgets: [
+          {
+            id: 'carousel-mix',
+            type: 'carousel',
+            title: 'Recently Added',
+            items: [
+              {
+                id: 401,
+                title: 'Placeholder Movie',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/401/poster',
+                poster_is_placeholder: true,
+              },
+              {
+                id: 402,
+                title: 'Album Without Cover',
+                media_type: 'music',
+                poster_url: undefined,
+              },
+              {
+                id: 403,
+                title: 'Complete Movie',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/403/poster?v=1',
+                poster_is_placeholder: false,
+              },
+            ],
+          },
+        ],
+      };
+
+      vi.spyOn(screensApi, 'fetchScreenLayout').mockResolvedValue(layoutWithPlaceholderAndMusic);
+
+      const { rerender } = render(
+        <FocusProvider>
+          <BrowseScreen
+            client={client}
+            serverUrl="http://localhost:8492"
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+            onSwitchProfile={vi.fn()}
+            refreshKey={0}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Placeholder Movie')).toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/items/auto-enrich-batch',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ item_ids: [401] }),
+        })
+      );
+
+      // Re-rendering with a new refreshKey returning the same card must NOT re-post ID 401 in the same session
+      rerender(
+        <FocusProvider>
+          <BrowseScreen
+            client={client}
+            serverUrl="http://localhost:8492"
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+            onSwitchProfile={vi.fn()}
+            refreshKey={1}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screensApi.fetchScreenLayout).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes BrowseScreen layout on refreshKey increment without flashing loading state or unmounting focused cards', async () => {
+      const client = new ApiClient('http://localhost:8492');
+      vi.spyOn(client, 'fetch').mockResolvedValue({ queued: 1 });
+      vi.spyOn(screensApi, 'fetchScreens').mockResolvedValue([{ id: 'home', title: 'Home' }]);
+      vi.spyOn(librariesApi, 'fetchLibraries').mockResolvedValue([]);
+
+      const initialLayout: ScreenLayout = {
+        id: 'home',
+        title: 'Home',
+        widgets: [
+          {
+            id: 'carousel-1',
+            type: 'carousel',
+            title: 'Featured Movies',
+            items: [
+              {
+                id: 501,
+                title: 'Dune',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/501/poster',
+                poster_is_placeholder: true,
+              },
+              {
+                id: 502,
+                title: 'Arrival',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/502/poster?v=1',
+              },
+            ],
+          },
+        ],
+      };
+
+      let resolveRefreshLayout!: (layout: ScreenLayout) => void;
+      const pendingRefreshLayout = new Promise<ScreenLayout>((resolve) => {
+        resolveRefreshLayout = resolve;
+      });
+
+      const fetchLayoutSpy = vi
+        .spyOn(screensApi, 'fetchScreenLayout')
+        .mockResolvedValueOnce(initialLayout)
+        .mockReturnValueOnce(pendingRefreshLayout);
+
+      const { rerender } = render(
+        <FocusProvider>
+          <FocusProbe />
+          <BrowseScreen
+            client={client}
+            serverUrl="http://localhost:8492"
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+            onSwitchProfile={vi.fn()}
+            refreshKey={0}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Arrival')).toBeInTheDocument();
+        expect(screen.getByTestId('probe-focused-id').textContent).toBe('card-carousel-1-501');
+      });
+
+      // Move D-pad focus right onto the second card in the carousel
+      const secondCardBefore = document.getElementById('card-carousel-1-502') as HTMLElement;
+      expect(secondCardBefore).toBeInTheDocument();
+      act(() => {
+        fireEvent.keyDown(window, { key: 'ArrowRight', keyCode: TVKeys.RIGHT });
+      });
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('card-carousel-1-502');
+
+      // Increment refreshKey while layout is already rendered for activeTab ('home')
+      rerender(
+        <FocusProvider>
+          <FocusProbe />
+          <BrowseScreen
+            client={client}
+            serverUrl="http://localhost:8492"
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+            onSwitchProfile={vi.fn()}
+            refreshKey={1}
+          />
+        </FocusProvider>
+      );
+
+      expect(fetchLayoutSpy).toHaveBeenCalledTimes(2);
+
+      // While refresh is in-flight, loading state must NOT flash and WidgetRenderer/card must stay mounted with focus intact
+      expect(screen.queryByText(/Loading home/i)).not.toBeInTheDocument();
+      const secondCardDuring = document.getElementById('card-carousel-1-502');
+      expect(secondCardDuring).toBe(secondCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('card-carousel-1-502');
+
+      // Resolve refresh with updated ?v=2 poster on item 501
+      await act(async () => {
+        resolveRefreshLayout({
+          ...initialLayout,
+          widgets: [
+            {
+              id: 'carousel-1',
+              type: 'carousel',
+              title: 'Featured Movies',
+              items: [
+                {
+                  id: 501,
+                  title: 'Dune',
+                  media_type: 'movie',
+                  poster_url: '/api/v1/artwork/501/poster?v=2',
+                  poster_is_placeholder: false,
+                },
+                {
+                  id: 502,
+                  title: 'Arrival',
+                  media_type: 'movie',
+                  poster_url: '/api/v1/artwork/502/poster?v=1',
+                },
+              ],
+            },
+          ],
+        });
+        await pendingRefreshLayout;
+      });
+
+      await waitFor(() => {
+        const duneImg = screen.getByAltText('Dune');
+        expect(duneImg).toHaveAttribute(
+          'src',
+          'http://localhost:8492/api/v1/artwork/501/poster?v=2'
+        );
+      });
+
+      expect(document.getElementById('card-carousel-1-502')).toBe(secondCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('card-carousel-1-502');
+    });
+
+    it('queues background batch enrichment for FolderBrowserModal items and SearchView results', async () => {
+      const client = new ApiClient('http://localhost:8492');
+      const fetchSpy = vi.spyOn(client, 'fetch').mockResolvedValue({ queued: 2 });
+
+      vi.spyOn(foldersApi, 'fetchLibraryFolders').mockResolvedValue({
+        library_id: 'lib-shows',
+        library_name: 'TV Shows',
+        current_path: '',
+        breadcrumbs: [{ name: 'TV Shows', path: '' }],
+        directories: [],
+        items: [
+          {
+            id: 601,
+            title: 'Severance',
+            media_type: 'show',
+            poster_url: '/api/v1/artwork/601/poster',
+            poster_is_placeholder: true,
+          },
+          {
+            id: 602,
+            title: 'Soundtrack Track',
+            media_type: 'music',
+            poster_url: undefined,
+          },
+        ],
+        images: [],
+      });
+
+      const { unmount } = render(
+        <FocusProvider>
+          <FolderBrowserModal
+            client={client}
+            serverUrl="http://localhost:8492"
+            libraryId="lib-shows"
+            onClose={vi.fn()}
+            onSelectItem={vi.fn()}
+            onSelectImage={vi.fn()}
+            onStartSlideshow={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Severance')).toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledWith(
+          '/api/v1/items/auto-enrich-batch',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({ item_ids: [601] }),
+          })
+        );
+      });
+
+      unmount();
+      fetchSpy.mockClear();
+      resetAutoEnrichSessionCache();
+
+      searchApi.setSavedSearchState({ query: 'blade', filter: 'all' });
+      vi.spyOn(searchApi, 'fetchSearchResults').mockResolvedValue({
+        query: 'blade',
+        total: 3,
+        items: [
+          {
+            id: 701,
+            library_id: 'lib-movies',
+            library_name: 'Movies',
+            item_type: 'movie',
+            title: 'Blade Runner',
+            overview: null,
+            poster_url: '/api/v1/artwork/701/poster?v=1',
+            poster_is_placeholder: false,
+            duration_seconds: 7000,
+          },
+          {
+            id: 702,
+            library_id: 'lib-anime',
+            library_name: 'Anime',
+            item_type: 'anime',
+            title: 'Ghost in the Shell',
+            overview: 'Cybernetic security agency.',
+            poster_url: '/api/v1/artwork/702/poster',
+            poster_is_placeholder: true,
+            duration_seconds: 5000,
+          },
+          {
+            id: 703,
+            library_id: 'lib-music',
+            library_name: 'Music',
+            item_type: 'music',
+            title: 'Blade Runner Blues',
+            overview: null,
+            poster_url: '',
+            duration_seconds: 540,
+          },
+        ],
+      });
+
+      render(
+        <FocusProvider>
+          <SearchView
+            client={client}
+            serverUrl="http://localhost:8492"
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Blade Runner')).toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      const postedBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+      expect(postedBody.item_ids).toEqual(expect.arrayContaining([701, 702]));
+      expect(postedBody.item_ids).toHaveLength(2);
+    });
+
+    it('re-fetches BrowseScreen layout on library:updated SSE event, updates posters via onItemUpdated (including suspendedItemDetail), and resets session cache on server switch', async () => {
+      localStorage.setItem('kadr_server_url', 'http://192.168.1.100:8492');
+      localStorage.setItem('kadr_server_name', 'Living Room Server');
+
+      vi.spyOn(discoveryApi, 'discoverLocalServers').mockResolvedValue([]);
+      vi.spyOn(authApi, 'listProfiles').mockResolvedValue([
+        { id: 'user-1', username: 'Alice', role: 'admin' },
+      ]);
+      vi.spyOn(authApi, 'authenticatePin').mockResolvedValue({
+        success: true,
+        data: {
+          token: 'sse-test-token',
+          user_id: 'user-1',
+          username: 'Alice',
+          role: 'admin',
+        },
+      });
+      vi.spyOn(screensApi, 'fetchScreens').mockResolvedValue([{ id: 'home', title: 'Home' }]);
+      vi.spyOn(librariesApi, 'fetchLibraries').mockResolvedValue([]);
+      vi.spyOn(playlistsApi, 'fetchPlaylists').mockResolvedValue([]);
+
+      let sseCallback: ((type: string, payload: unknown) => void) | null = null;
+      vi.spyOn(eventsApi, 'subscribeEvents').mockImplementation((_url, _token, onEvent) => {
+        sseCallback = onEvent;
+        return vi.fn();
+      });
+
+      const layoutBefore: ScreenLayout = {
+        id: 'home',
+        title: 'Home',
+        widgets: [
+          {
+            id: 'carousel-home',
+            type: 'carousel',
+            title: 'New Releases',
+            items: [
+              {
+                id: 801,
+                title: 'Nosferatu',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/801/poster',
+                poster_is_placeholder: true,
+              },
+            ],
+          },
+        ],
+      };
+
+      const layoutAfterSse: ScreenLayout = {
+        ...layoutBefore,
+        widgets: [
+          {
+            id: 'carousel-home',
+            type: 'carousel',
+            title: 'New Releases',
+            items: [
+              {
+                id: 801,
+                title: 'Nosferatu',
+                media_type: 'movie',
+                poster_url: '/api/v1/artwork/801/poster?v=9',
+                poster_is_placeholder: false,
+              },
+            ],
+          },
+        ],
+      };
+
+      const fetchLayoutSpy = vi
+        .spyOn(screensApi, 'fetchScreenLayout')
+        .mockResolvedValueOnce(layoutBefore)
+        .mockResolvedValue(layoutAfterSse);
+
+      const clientFetchSpy = vi
+        .spyOn(ApiClient.prototype, 'fetch')
+        .mockImplementation(async (path, options) => {
+          if (path === '/api/v1/items/801/auto-enrich') {
+            const parsedBody = options?.body ? JSON.parse(String(options.body)) : {};
+            if (!parsedBody.force) {
+              return {
+                status: 'unchanged',
+                details: {
+                  id: 801,
+                  card: {
+                    id: 801,
+                    title: 'Nosferatu',
+                    poster_url: '/api/v1/artwork/801/poster',
+                    poster_is_placeholder: true,
+                    media_type: 'movie',
+                  },
+                  library_id: 'lib-movies',
+                  folder_path: 'Movies/Nosferatu',
+                  media_type: 'movie',
+                },
+              };
+            }
+            return {
+              status: 'updated',
+              details: {
+                id: 801,
+                card: {
+                  id: 801,
+                  title: 'Nosferatu',
+                  poster_url: '/api/v1/artwork/801/poster?v=10',
+                  poster_is_placeholder: false,
+                  media_type: 'movie',
+                },
+                overview: 'A gothic tale of obsession.',
+                library_id: 'lib-movies',
+                folder_path: 'Movies/Nosferatu',
+                media_type: 'movie',
+              },
+            };
+          }
+          return { queued: 1 };
+        });
+
+      vi.spyOn(itemsApi, 'fetchMediaItem').mockResolvedValue({
+        id: 801,
+        title: 'Nosferatu',
+        overview: undefined,
+        poster_url: '/api/v1/artwork/801/poster',
+        poster_is_placeholder: true,
+        library_id: 'lib-movies',
+        folder_path: 'Movies/Nosferatu',
+        media_type: 'movie',
+      });
+
+      vi.spyOn(foldersApi, 'fetchLibraryFolders').mockResolvedValue({
+        library_id: 'lib-movies',
+        library_name: 'Movies',
+        current_path: 'Movies/Nosferatu',
+        breadcrumbs: [{ name: 'Movies', path: '' }],
+        directories: [],
+        items: [
+          {
+            id: 801,
+            title: 'Nosferatu',
+            media_type: 'movie',
+            poster_url: '/api/v1/artwork/801/poster',
+            poster_is_placeholder: true,
+          },
+        ],
+        images: [],
+      });
+
+      render(<App />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByText('Alice'));
+      await waitFor(() => {
+        expect(screen.getByText(/Enter PIN for Alice/i)).toBeInTheDocument();
+      });
+      fireEvent.keyDown(window, { key: '1', keyCode: 49 });
+      fireEvent.keyDown(window, { key: '2', keyCode: 50 });
+      fireEvent.keyDown(window, { key: '3', keyCode: 51 });
+      fireEvent.keyDown(window, { key: '4', keyCode: 52 });
+
+      await waitFor(() => {
+        expect(screen.getByText('Nosferatu')).toBeInTheDocument();
+      });
+
+      expect(fetchLayoutSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByAltText('Nosferatu')).toHaveAttribute(
+        'src',
+        'http://192.168.1.100:8492/api/v1/artwork/801/poster'
+      );
+
+      // Emit library:updated SSE event -> BrowseScreen re-fetches layout and swaps ?v=9 poster in place
+      expect(sseCallback).toBeTypeOf('function');
+      act(() => {
+        sseCallback!('library:updated', { library_id: 'lib-movies' });
+      });
+
+      await waitFor(() => {
+        expect(fetchLayoutSpy).toHaveBeenCalledTimes(2);
+        expect(screen.getByAltText('Nosferatu')).toHaveAttribute(
+          'src',
+          'http://192.168.1.100:8492/api/v1/artwork/801/poster?v=9'
+        );
+      });
+
+      // Open ItemDetailModal -> Browse Folder (creates suspendedItemDetail) -> open Nosferatu inside folder -> Fetch Info (force: true) -> onItemUpdated syncs both activeItem & suspendedItemDetail + refreshes BrowseScreen & FolderBrowserModal
+      const countItemAutoEnrichCalls = () =>
+        clientFetchSpy.mock.calls.filter(([p]) => p === '/api/v1/items/801/auto-enrich').length;
+
+      fireEvent.click(screen.getByText('Nosferatu'));
+      await waitFor(() => {
+        expect(countItemAutoEnrichCalls()).toBe(1);
+        expect(screen.queryByTestId('detail-enriching-status')).not.toBeInTheDocument();
+        expect(document.getElementById('detail-fetch-info-btn')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Browse Folder/i }));
+      await waitFor(() => {
+        expect(document.getElementById('folder-item-801')).toBeInTheDocument();
+      });
+      expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(document.getElementById('folder-item-801')!);
+      await waitFor(() => {
+        expect(countItemAutoEnrichCalls()).toBe(2);
+        expect(screen.queryByTestId('detail-enriching-status')).not.toBeInTheDocument();
+        expect(document.getElementById('detail-fetch-info-btn')).toBeInTheDocument();
+      });
+
+      fireEvent.click(document.getElementById('detail-fetch-info-btn')!);
+      await waitFor(() => {
+        expect(screen.getByText('A gothic tale of obsession.')).toBeInTheDocument();
+      });
+      expect(fetchLayoutSpy).toHaveBeenCalledTimes(3);
+      expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(2);
+
+      // Close inner ItemDetailModal -> close FolderBrowserModal -> suspendedItemDetail restores WITH the enriched overview!
+      fireEvent.click(document.getElementById('detail-close-btn')!);
+      await waitFor(() => {
+        expect(document.getElementById('detail-close-btn')).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        const closeOrBackBtn = document.getElementById('folder-browser-close-btn');
+        if (closeOrBackBtn) fireEvent.click(closeOrBackBtn);
+        expect(document.getElementById('folder-browser-close-btn')).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(screen.getByText('A gothic tale of obsession.')).toBeInTheDocument();
+      });
+
+      // Close restored ItemDetailModal, navigate to Settings -> Change Server -> resets session cache so ID 801 can be queued on a new server
+      fireEvent.click(document.getElementById('detail-close-btn')!);
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByText('Settings'));
+      await waitFor(() => {
+        expect(document.getElementById('settings-cat-account')).toBeInTheDocument();
+      });
+      fireEvent.click(document.getElementById('settings-cat-account')!);
+      await waitFor(() => {
+        expect(document.getElementById('settings-change-server-btn')).toBeInTheDocument();
+      });
+      fireEvent.click(document.getElementById('settings-change-server-btn')!);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Connect to Kadr/i)).toBeInTheDocument();
+      });
+
+      // After switching server, session cache was cleared so ID 801 is eligible to be queued again
+      clientFetchSpy.mockClear();
+      const freshClient = new ApiClient('http://192.168.1.200:8492');
+      await enqueueAutoEnrichBatch(freshClient, [801]);
+      expect(clientFetchSpy).toHaveBeenCalledWith(
+        '/api/v1/items/auto-enrich-batch',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ item_ids: [801] }),
+        })
+      );
     });
   });
 });

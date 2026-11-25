@@ -30,7 +30,11 @@ import { useFocusable } from '../navigation/useFocusable';
 import { TVKeys } from '../navigation/keys';
 import { getAuthenticatedImageUrl } from '../utils/imageUrl';
 import { toResumePercentageSentinel } from '../utils/playbackProgress';
-import { MediaItemDetail } from '../api/items';
+import {
+  MediaItemDetail,
+  collectCardsNeedingEnrich,
+  enqueueAutoEnrichBatch,
+} from '../api/items';
 import { PlaylistItem } from './PlayerScreen';
 
 export interface SearchViewProps {
@@ -962,6 +966,34 @@ export function SearchView({
       controller.abort();
     };
   }, [client, query, activeFilter, refreshKey, retryNonce]);
+
+  useEffect(() => {
+    if (results.length === 0) return;
+    const posterMissingIds = collectCardsNeedingEnrich(
+      results.map((r) => ({
+        id: r.id,
+        media_type: r.item_type,
+        poster_url: r.poster_url,
+        poster_is_placeholder: r.poster_is_placeholder,
+      }))
+    );
+    const idSet = new Set<number>(posterMissingIds);
+    for (const r of results) {
+      const type = String(r.item_type ?? '').toLowerCase();
+      if (
+        (type === 'movie' || type === 'show' || type === 'anime') &&
+        !r.overview?.trim() &&
+        typeof r.id === 'number' &&
+        r.id > 0
+      ) {
+        idSet.add(r.id);
+      }
+    }
+    const ids = Array.from(idSet);
+    if (ids.length > 0) {
+      void enqueueAutoEnrichBatch(client, ids);
+    }
+  }, [results, client]);
 
   const enterInputEditMode = useCallback(() => {
     const input = inputRef.current;

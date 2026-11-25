@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import type { ReactNode } from 'react';
-import { ScreenLayout, ScreenSummary } from '../types/ast';
+import { CardViewModel, ScreenLayout, ScreenSummary } from '../types/ast';
 import { ApiClient } from '../api/client';
 import { fetchScreens, fetchScreenLayout } from '../api/screens';
 import { fetchLibraries, LibrarySummary } from '../api/libraries';
@@ -21,7 +21,11 @@ import {
   isSettingsLeftmostNodeId,
 } from './SettingsView';
 import { PlaylistDetailModal, PlaylistQueuePlayItem } from './PlaylistDetailModal';
-import { MediaItemDetail } from '../api/items';
+import {
+  MediaItemDetail,
+  collectCardsNeedingEnrich,
+  enqueueAutoEnrichBatch,
+} from '../api/items';
 import { PlaylistItem } from './PlayerScreen';
 import type { UserRole } from '../types/kadr';
 import {
@@ -888,6 +892,8 @@ export function BrowseScreen({
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
+  const loadedLayoutTabRef = useRef<string | null>(null);
+
   const layoutErrorRef = useRef(layoutError);
   layoutErrorRef.current = layoutError;
 
@@ -983,6 +989,7 @@ export function BrowseScreen({
 
   useEffect(() => {
     if (activeTab === 'playlists') {
+      loadedLayoutTabRef.current = null;
       setLayout(null);
       setLayoutError(null);
       setLoading(false);
@@ -998,6 +1005,7 @@ export function BrowseScreen({
       return;
     }
     if (activeTab === 'search') {
+      loadedLayoutTabRef.current = null;
       setLayout(null);
       setLayoutError(null);
       setLoading(false);
@@ -1015,6 +1023,7 @@ export function BrowseScreen({
       return;
     }
     if (activeTab === 'settings') {
+      loadedLayoutTabRef.current = null;
       setLayout(null);
       setLayoutError(null);
       setLoading(false);
@@ -1030,10 +1039,14 @@ export function BrowseScreen({
       return;
     }
     let cancelled = false;
-    setLoading(true);
+    if (loadedLayoutTabRef.current !== activeTab || layoutRef.current === null) {
+      loadedLayoutTabRef.current = null;
+      setLoading(true);
+    }
     fetchScreenLayout(client, activeTab)
       .then((data) => {
         if (!cancelled) {
+          loadedLayoutTabRef.current = activeTab;
           setLayout(data);
           setLayoutError(null);
           setLoading(false);
@@ -1061,6 +1074,7 @@ export function BrowseScreen({
             onSwitchProfileRef.current?.();
             return;
           }
+          loadedLayoutTabRef.current = null;
           setLayout(null);
           setLayoutError(msg || 'Network error');
           setLoading(false);
@@ -1261,6 +1275,25 @@ export function BrowseScreen({
   const serverHost = serverUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '');
   const currentLibInfo = getLibraryInfo(activeTab);
   const isCurrentScreenLocked = Boolean(currentLibInfo?.isPrivate && !currentLibInfo.isUnlocked);
+
+  useEffect(() => {
+    if (!layout || isCurrentScreenLocked) return;
+    const cards: CardViewModel[] = [];
+    for (const widget of layout.widgets) {
+      if (widget.type === 'hero_banner' && widget.data) {
+        cards.push(widget.data);
+      } else if (
+        (widget.type === 'carousel' || widget.type === 'grid') &&
+        Array.isArray(widget.items)
+      ) {
+        cards.push(...widget.items);
+      }
+    }
+    const ids = collectCardsNeedingEnrich(cards);
+    if (ids.length > 0) {
+      void enqueueAutoEnrichBatch(client, ids);
+    }
+  }, [layout, client, isCurrentScreenLocked]);
   const isPluginLibrary = Boolean(
     (currentLibInfo?.lib as { path?: string } | undefined)?.path?.startsWith('plugin://')
   );

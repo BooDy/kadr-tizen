@@ -837,12 +837,13 @@ describe('App State Machine & Router', () => {
     });
     expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(1);
 
-    // Trigger library:updated SSE event -> verifies folder re-fetch
+    // Trigger library:updated SSE event -> verifies BrowseScreen layout and folder re-fetch
     act(() => {
       eventCallback!('library:updated', { library_id: 'lib-movies' });
     });
 
     await waitFor(() => {
+      expect(screensApi.fetchScreenLayout).toHaveBeenCalledTimes(3);
       expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(2);
     });
 
