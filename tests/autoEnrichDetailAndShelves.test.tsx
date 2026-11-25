@@ -483,6 +483,87 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
     expect(container.innerHTML).not.toMatch(/\bgap-/);
   });
 
+  it('adopts fresher res.details overview and real poster even when auto-enrich returns status === "skipped"', async () => {
+    const client = new ApiClient('http://localhost:8492');
+    const onItemUpdated = vi.fn();
+
+    const fetchSpy = vi.spyOn(client, 'fetch').mockResolvedValueOnce({
+      status: 'skipped',
+      details: {
+        card: {
+          id: 55,
+          title: 'Dune: Part Two',
+          poster_url: '/api/v1/artwork/55/poster?v=777',
+          // Backend omits poster_is_placeholder when false
+          media_type: 'movie',
+        },
+        overview: 'Paul Atreides unites with the Fremen while seeking revenge against the conspirators.',
+        media_type: 'movie',
+      },
+    });
+
+    const staleItemFromShelf: MediaItemDetail = {
+      id: 55,
+      title: 'Dune: Part Two',
+      overview: undefined,
+      media_type: 'movie',
+      poster_url: '/api/v1/artwork/55/poster',
+      poster_is_placeholder: true,
+      card: {
+        id: 55,
+        title: 'Dune: Part Two',
+        poster_url: '/api/v1/artwork/55/poster',
+        poster_is_placeholder: true,
+        media_type: 'movie',
+      },
+    };
+
+    const { container } = render(
+      <FocusProvider>
+        <FocusProbe />
+        <ItemDetailModal
+          isOpen={true}
+          item={staleItemFromShelf}
+          serverUrl="http://localhost:8492"
+          client={client}
+          onItemUpdated={onItemUpdated}
+          onPlay={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </FocusProvider>
+    );
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText(
+          'Paul Atreides unites with the Fremen while seeking revenge against the conspirators.'
+        )
+      ).toBeInTheDocument();
+    });
+
+    const posterImg = screen
+      .getAllByAltText('Dune: Part Two')
+      .find((img) => img.getAttribute('src')?.includes('/artwork/55/poster'));
+    expect(posterImg).toHaveAttribute(
+      'src',
+      'http://localhost:8492/api/v1/artwork/55/poster?v=777'
+    );
+    expect(document.getElementById('detail-fetch-info-btn')).not.toBeInTheDocument();
+    expect(onItemUpdated).toHaveBeenCalledTimes(1);
+    expect(onItemUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 55,
+        overview:
+          'Paul Atreides unites with the Fremen while seeking revenge against the conspirators.',
+        poster_url: '/api/v1/artwork/55/poster?v=777',
+        poster_is_placeholder: false,
+      })
+    );
+    expect(screen.getByTestId('probe-focused-id').textContent).toBe('detail-play-btn');
+    expect(container.innerHTML).not.toMatch(/\bgap-/);
+  });
+
   describe('API helpers: normalizeMediaItemDetail, autoEnrichMediaItem, collectCardsNeedingEnrich, enqueueAutoEnrichBatch', () => {
     it('normalizes poster_is_placeholder and calls /auto-enrich', async () => {
       const normalized = normalizeMediaItemDetail(

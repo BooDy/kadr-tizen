@@ -57,6 +57,31 @@ function isEpisodeControlId(id: string | null | undefined): boolean {
   );
 }
 
+function hasFresherEnrichedDetails(
+  incoming: MediaItemDetail | null | undefined,
+  currentOverview: string | undefined,
+  currentPosterUrl: string | undefined,
+  currentIsPlaceholderPoster: boolean
+): boolean {
+  if (!incoming) return false;
+  const nextOverview = typeof incoming.overview === 'string' ? incoming.overview.trim() : '';
+  if (nextOverview.length > 0 && !currentOverview) {
+    return true;
+  }
+  const nextPosterUrl = (incoming.card?.poster_url ?? incoming.poster_url ?? '').trim();
+  const nextIsPlaceholder = Boolean(
+    incoming.card?.poster_is_placeholder ?? incoming.poster_is_placeholder
+  );
+  if (
+    nextPosterUrl.length > 0 &&
+    !nextIsPlaceholder &&
+    (!currentPosterUrl || currentIsPlaceholderPoster || nextPosterUrl !== currentPosterUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function resolveDefaultActiveEpisodeId(
   seasonEps: EpisodeCard[],
   initialFocusedId: string | null | undefined,
@@ -767,6 +792,16 @@ export function ItemDetailModal({
   const currentItemKeyRef = useRef<string | null>(null);
   currentItemKeyRef.current =
     effectiveOpen && resolvedId !== undefined && resolvedId !== null ? String(resolvedId) : null;
+  const latestMetaStateRef = useRef({
+    resolvedOverview,
+    resolvedPosterUrl,
+    isPlaceholderPoster,
+  });
+  latestMetaStateRef.current = {
+    resolvedOverview,
+    resolvedPosterUrl,
+    isPlaceholderPoster,
+  };
 
   useEffect(() => {
     if (!effectiveOpen || resolvedId === undefined || resolvedId === null) {
@@ -810,7 +845,16 @@ export function ItemDetailModal({
         ) {
           return;
         }
-        if (res.status === 'updated') {
+        const cur = latestMetaStateRef.current;
+        if (
+          res.status === 'updated' ||
+          hasFresherEnrichedDetails(
+            res.details,
+            cur.resolvedOverview,
+            cur.resolvedPosterUrl,
+            cur.isPlaceholderPoster
+          )
+        ) {
           setLocalItem(res.details);
           onItemUpdatedRef.current?.(res.details);
         }
@@ -1733,7 +1777,16 @@ export function ItemDetailModal({
         ) {
           return;
         }
-        if (res.status === 'updated') {
+        const cur = latestMetaStateRef.current;
+        if (
+          res.status === 'updated' ||
+          hasFresherEnrichedDetails(
+            res.details,
+            cur.resolvedOverview,
+            cur.resolvedPosterUrl,
+            cur.isPlaceholderPoster
+          )
+        ) {
           setLocalItem(res.details);
           onItemUpdatedRef.current?.(res.details);
         }
