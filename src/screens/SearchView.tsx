@@ -533,7 +533,11 @@ function SearchFocusBridge({
     ) {
       if (loading) return;
       const anchorId =
-        firstResultId !== null
+        lostId.startsWith('search-card-') &&
+        typeof document !== 'undefined' &&
+        document.getElementById(lostId)
+          ? lostId
+          : firstResultId !== null
           ? `search-card-${firstResultId}`
           : `search-filter-${activeFilter}`;
       lastValidSearchFocusRef.current = anchorId;
@@ -883,6 +887,7 @@ export function SearchView({
   const pendingEditFocusRef = useRef<boolean>(false);
   const lastKeyboardFocusIdRef = useRef<string>('search-key-a');
   const lastStartedQueryRef = useRef<string>(initialSaved.query);
+  const loadedSearchKeyRef = useRef<string | null>(null);
 
   const resultsRef = useRef(results);
   resultsRef.current = results;
@@ -914,6 +919,7 @@ export function SearchView({
     const trimmed = query.trim();
     if (!trimmed) {
       lastStartedQueryRef.current = '';
+      loadedSearchKeyRef.current = null;
       setResults([]);
       setTotal(0);
       setLoading(false);
@@ -927,7 +933,11 @@ export function SearchView({
 
     const runSearch = () => {
       lastStartedQueryRef.current = query;
-      setLoading(true);
+      const searchKey = `${trimmed}::${activeFilter}`;
+      if (loadedSearchKeyRef.current !== searchKey || errorRef.current) {
+        loadedSearchKeyRef.current = null;
+        setLoading(true);
+      }
       setError(null);
 
       fetchSearchResults(client, {
@@ -937,6 +947,7 @@ export function SearchView({
       })
         .then((res) => {
           if (cancelled || controller.signal.aborted) return;
+          loadedSearchKeyRef.current = searchKey;
           setResults(Array.isArray(res.items) ? res.items : []);
           setTotal(typeof res.total === 'number' ? res.total : 0);
           setLoading(false);
@@ -945,6 +956,7 @@ export function SearchView({
         .catch((err: unknown) => {
           if (cancelled || controller.signal.aborted) return;
           if (err instanceof Error && err.name === 'AbortError') return;
+          loadedSearchKeyRef.current = null;
           const msg = err instanceof Error ? err.message : 'Failed to search library';
           setError(msg || 'Failed to search library');
           setLoading(false);
@@ -1255,6 +1267,7 @@ export function SearchView({
   }, []);
 
   const handleRetry = useCallback(() => {
+    loadedSearchKeyRef.current = null;
     if (queryRef.current.trim()) {
       setLoading(true);
       setError(null);

@@ -852,6 +852,11 @@ export function FolderBrowserModal({
   onPathChangeRef.current = onPathChange;
   const folderDataRef = useRef(folderData);
   folderDataRef.current = folderData;
+  const isLockedRef = useRef(isLocked);
+  isLockedRef.current = isLocked;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const loadedFolderKeyRef = useRef<string | null>(null);
 
   const exitedChildPathRef = useRef<string | null>(null);
   const autoFocusedFolderKeyRef = useRef<string | null>(null);
@@ -882,15 +887,28 @@ export function FolderBrowserModal({
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      loadedFolderKeyRef.current = null;
+      return;
+    }
     let isMounted = true;
     pendingWindowFocusIdRef.current = null;
-    setLoading(true);
+    const folderLoadKey = `${libraryId}::${currentPath}`;
+    const isInPlaceRefresh =
+      loadedFolderKeyRef.current === folderLoadKey &&
+      folderDataRef.current !== null &&
+      !isLockedRef.current &&
+      !errorRef.current;
+    if (!isInPlaceRefresh) {
+      loadedFolderKeyRef.current = null;
+      setLoading(true);
+    }
     setError(null);
 
     fetchLibraryFolders(client, libraryId, currentPath)
       .then((data) => {
         if (isMounted) {
+          loadedFolderKeyRef.current = folderLoadKey;
           // Allow post-load focus effect to run while keeping lastFocusedItemIdRef intact across refreshKey updates
           autoFocusedFolderKeyRef.current = null;
           setFolderData(data);
@@ -900,6 +918,7 @@ export function FolderBrowserModal({
       })
       .catch((err: any) => {
         if (isMounted) {
+          loadedFolderKeyRef.current = null;
           autoFocusedFolderKeyRef.current = null;
           const errMsg = err?.message || String(err);
           const status = err?.status;
@@ -991,6 +1010,7 @@ export function FolderBrowserModal({
       }
       exitedChildPathRef.current = null;
       if (nextPath !== currentPath) {
+        loadedFolderKeyRef.current = null;
         lastFocusedItemIdRef.current = null;
         autoFocusedFolderKeyRef.current = null;
         pendingWindowFocusIdRef.current = null;
@@ -1020,6 +1040,7 @@ export function FolderBrowserModal({
           ? currentPath.substring(0, currentPath.lastIndexOf('/'))
           : '';
       if (parent !== currentPath) {
+        loadedFolderKeyRef.current = null;
         setLoading(true);
       }
       setCurrentPath(parent);

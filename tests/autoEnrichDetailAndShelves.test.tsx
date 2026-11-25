@@ -25,6 +25,7 @@ import {
   resetAutoEnrichSessionCache,
 } from '../src/api/items';
 import { ScreenLayout } from '../src/types/ast';
+import { SearchResponse } from '../src/types/kadr';
 import { TVKeys } from '../src/navigation/keys';
 
 function FocusProbe() {
@@ -932,6 +933,246 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
       const postedBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
       expect(postedBody.item_ids).toEqual(expect.arrayContaining([701, 702]));
       expect(postedBody.item_ids).toHaveLength(2);
+    });
+
+    it('preserves mounted cards and non-first D-pad focus in SearchView across refreshKey updates without flashing Searching state', async () => {
+      const client = new ApiClient('http://localhost:8492');
+      vi.spyOn(client, 'fetch').mockResolvedValue({ queued: 1 });
+
+      searchApi.setSavedSearchState({ query: 'blade', filter: 'all' });
+
+      let resolveRefreshSearch!: (res: SearchResponse) => void;
+      const pendingRefreshSearch = new Promise<SearchResponse>((resolve) => {
+        resolveRefreshSearch = resolve;
+      });
+
+      const initialItems = [
+        {
+          id: 701,
+          library_id: 'lib-movies',
+          library_name: 'Movies',
+          item_type: 'movie',
+          title: 'Blade Runner',
+          overview: 'Deckard hunts replicants.',
+          poster_url: '/api/v1/artwork/701/poster',
+          poster_is_placeholder: true,
+          duration_seconds: 7000,
+        },
+        {
+          id: 702,
+          library_id: 'lib-anime',
+          library_name: 'Anime',
+          item_type: 'anime',
+          title: 'Ghost in the Shell',
+          overview: 'Cybernetic security agency.',
+          poster_url: '/api/v1/artwork/702/poster?v=1',
+          poster_is_placeholder: false,
+          duration_seconds: 5000,
+        },
+      ];
+
+      const fetchSearchSpy = vi
+        .spyOn(searchApi, 'fetchSearchResults')
+        .mockResolvedValueOnce({
+          query: 'blade',
+          total: 2,
+          items: initialItems,
+        })
+        .mockReturnValueOnce(pendingRefreshSearch);
+
+      const { rerender } = render(
+        <FocusProvider>
+          <FocusProbe />
+          <SearchView
+            client={client}
+            serverUrl="http://localhost:8492"
+            refreshKey={0}
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('search-card-702')).toBeInTheDocument();
+      });
+
+      // Navigate D-pad from keypad ('search-key-a') -> 'search-action-space' -> 'search-query-input' -> 'search-card-701' -> 'search-card-702'
+      act(() => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', keyCode: TVKeys.UP });
+        fireEvent.keyDown(window, { key: 'ArrowUp', keyCode: TVKeys.UP });
+        fireEvent.keyDown(window, { key: 'ArrowRight', keyCode: TVKeys.RIGHT });
+        fireEvent.keyDown(window, { key: 'ArrowRight', keyCode: TVKeys.RIGHT });
+      });
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('search-card-702');
+      const secondSearchCardBefore = document.getElementById('search-card-702') as HTMLElement;
+      expect(secondSearchCardBefore).toBeInTheDocument();
+
+      // Increment refreshKey (as triggered by library:updated SSE)
+      rerender(
+        <FocusProvider>
+          <FocusProbe />
+          <SearchView
+            client={client}
+            serverUrl="http://localhost:8492"
+            refreshKey={1}
+            onSelectItem={vi.fn()}
+            onPlayItem={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      expect(fetchSearchSpy).toHaveBeenCalledTimes(2);
+
+      // Must NOT flash "Searching..." or unmount search-card-702 or lose focus mid-flight
+      expect(screen.queryByTestId('search-loading')).not.toBeInTheDocument();
+      expect(document.getElementById('search-card-702')).toBe(secondSearchCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('search-card-702');
+
+      // Resolve refresh with updated ?v=2 poster on card 701
+      await act(async () => {
+        resolveRefreshSearch({
+          query: 'blade',
+          total: 2,
+          items: [
+            {
+              ...initialItems[0],
+              poster_url: '/api/v1/artwork/701/poster?v=2',
+              poster_is_placeholder: false,
+            },
+            initialItems[1],
+          ],
+        });
+        await pendingRefreshSearch;
+      });
+
+      await waitFor(() => {
+        expect(screen.getByAltText('Blade Runner')).toHaveAttribute(
+          'src',
+          'http://localhost:8492/api/v1/artwork/701/poster?v=2'
+        );
+      });
+
+      expect(document.getElementById('search-card-702')).toBe(secondSearchCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('search-card-702');
+    });
+
+    it('preserves mounted cards and non-first D-pad focus in FolderBrowserModal across refreshKey updates without flashing loading state', async () => {
+      const client = new ApiClient('http://localhost:8492');
+      vi.spyOn(client, 'fetch').mockResolvedValue({ queued: 1 });
+
+      const initialFolderResponse = {
+        library_id: 'lib-shows',
+        library_name: 'TV Shows',
+        current_path: '',
+        breadcrumbs: [{ name: 'TV Shows', path: '' }],
+        directories: [],
+        items: [
+          {
+            id: 601,
+            title: 'Severance',
+            media_type: 'show',
+            poster_url: '/api/v1/artwork/601/poster',
+            poster_is_placeholder: true,
+          },
+          {
+            id: 602,
+            title: 'Silo',
+            media_type: 'show',
+            poster_url: '/api/v1/artwork/602/poster?v=1',
+            poster_is_placeholder: false,
+          },
+        ],
+        images: [],
+      };
+
+      let resolveRefreshFolder!: (res: typeof initialFolderResponse) => void;
+      const pendingRefreshFolder = new Promise<typeof initialFolderResponse>((resolve) => {
+        resolveRefreshFolder = resolve;
+      });
+
+      const fetchFolderSpy = vi
+        .spyOn(foldersApi, 'fetchLibraryFolders')
+        .mockResolvedValueOnce(initialFolderResponse)
+        .mockReturnValueOnce(pendingRefreshFolder);
+
+      const { rerender } = render(
+        <FocusProvider>
+          <FocusProbe />
+          <FolderBrowserModal
+            client={client}
+            serverUrl="http://localhost:8492"
+            libraryId="lib-shows"
+            refreshKey={0}
+            onClose={vi.fn()}
+            onSelectItem={vi.fn()}
+            onSelectImage={vi.fn()}
+            onStartSlideshow={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('probe-focused-id').textContent).toBe('folder-item-601');
+      });
+
+      // Move D-pad focus right onto non-first card folder-item-602
+      act(() => {
+        fireEvent.keyDown(window, { key: 'ArrowRight', keyCode: TVKeys.RIGHT });
+      });
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('folder-item-602');
+      const secondFolderCardBefore = document.getElementById('folder-item-602') as HTMLElement;
+      expect(secondFolderCardBefore).toBeInTheDocument();
+
+      // Increment refreshKey (as triggered by library:updated SSE)
+      rerender(
+        <FocusProvider>
+          <FocusProbe />
+          <FolderBrowserModal
+            client={client}
+            serverUrl="http://localhost:8492"
+            libraryId="lib-shows"
+            refreshKey={1}
+            onClose={vi.fn()}
+            onSelectItem={vi.fn()}
+            onSelectImage={vi.fn()}
+            onStartSlideshow={vi.fn()}
+          />
+        </FocusProvider>
+      );
+
+      expect(fetchFolderSpy).toHaveBeenCalledTimes(2);
+
+      // Must NOT flash "Loading folder contents..." or unmount folder-item-602 or bounce focus to folder-browser-close-btn
+      expect(screen.queryByText(/Loading folder contents/i)).not.toBeInTheDocument();
+      expect(document.getElementById('folder-item-602')).toBe(secondFolderCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('folder-item-602');
+
+      // Resolve refresh with updated ?v=2 poster on item 601
+      await act(async () => {
+        resolveRefreshFolder({
+          ...initialFolderResponse,
+          items: [
+            {
+              ...initialFolderResponse.items[0],
+              poster_url: '/api/v1/artwork/601/poster?v=2',
+              poster_is_placeholder: false,
+            },
+            initialFolderResponse.items[1],
+          ],
+        });
+        await pendingRefreshFolder;
+      });
+
+      await waitFor(() => {
+        expect(screen.getByAltText('Severance')).toHaveAttribute(
+          'src',
+          'http://localhost:8492/api/v1/artwork/601/poster?v=2'
+        );
+      });
+
+      expect(document.getElementById('folder-item-602')).toBe(secondFolderCardBefore);
+      expect(screen.getByTestId('probe-focused-id').textContent).toBe('folder-item-602');
     });
 
     it('re-fetches BrowseScreen layout on library:updated SSE event, updates posters via onItemUpdated (including suspendedItemDetail), and resets session cache on server switch', async () => {
