@@ -64,10 +64,17 @@ export function normalizeMediaItemDetail(
 
   if (resolvedOverview !== undefined) result.overview = resolvedOverview;
   if (resolvedPosterUrl !== undefined) result.poster_url = resolvedPosterUrl;
-  if (safeData.poster_is_placeholder !== undefined || card.poster_is_placeholder !== undefined) {
-    result.poster_is_placeholder = Boolean(
-      safeData.poster_is_placeholder ?? card.poster_is_placeholder
-    );
+  const isPlaceholderPoster = Boolean(
+    safeData.poster_is_placeholder ?? card.poster_is_placeholder
+  );
+  result.poster_is_placeholder = isPlaceholderPoster;
+  if (safeData.card && typeof safeData.card === 'object') {
+    result.card = {
+      ...safeData.card,
+      poster_is_placeholder: Boolean(
+        safeData.card.poster_is_placeholder ?? safeData.poster_is_placeholder
+      ),
+    };
   }
   if (resolvedBackdropUrl !== undefined) result.backdrop_url = resolvedBackdropUrl;
   if (resolvedMediaType !== undefined) result.media_type = resolvedMediaType;

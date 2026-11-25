@@ -387,7 +387,7 @@ describe('ItemDetailModal', () => {
       const result = await fetchMediaItem(client, 'movie-1');
 
       expect(fetchSpy).toHaveBeenCalledWith('/api/v1/items/movie-1');
-      expect(result).toEqual(mockMovieWithResume);
+      expect(result).toEqual({ ...mockMovieWithResume, poster_is_placeholder: false });
     });
 
     it('supports numeric item ID', async () => {

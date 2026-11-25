@@ -761,7 +761,8 @@ export function ItemDetailModal({
     !resolvedOverview || !resolvedPosterUrl || isPlaceholderPoster;
 
   const [isEnriching, setIsEnriching] = useState(false);
-  const autoCheckedIdRef = useRef<string | null>(null);
+  const autoCheckedIdsRef = useRef<Set<string>>(new Set());
+  const activeEnrichTargetRef = useRef<string | null>(null);
   const enrichReqSeqRef = useRef(0);
   const currentItemKeyRef = useRef<string | null>(null);
   currentItemKeyRef.current =
@@ -769,21 +770,32 @@ export function ItemDetailModal({
 
   useEffect(() => {
     if (!effectiveOpen || resolvedId === undefined || resolvedId === null) {
-      autoCheckedIdRef.current = null;
+      autoCheckedIdsRef.current.clear();
+      activeEnrichTargetRef.current = null;
       enrichReqSeqRef.current += 1;
       setIsEnriching(false);
       return;
     }
 
+    const targetKey = String(resolvedId);
+    if (activeEnrichTargetRef.current !== null && activeEnrichTargetRef.current !== targetKey) {
+      activeEnrichTargetRef.current = null;
+      enrichReqSeqRef.current += 1;
+      setIsEnriching(false);
+    }
+
     if (!isAutoEnrichEligible || !needsMetadataOrPoster) {
+      activeEnrichTargetRef.current = null;
+      enrichReqSeqRef.current += 1;
+      setIsEnriching(false);
       return;
     }
 
-    const targetKey = String(resolvedId);
-    if (autoCheckedIdRef.current === targetKey) {
+    if (autoCheckedIdsRef.current.has(targetKey)) {
       return;
     }
-    autoCheckedIdRef.current = targetKey;
+    autoCheckedIdsRef.current.add(targetKey);
+    activeEnrichTargetRef.current = targetKey;
 
     const reqSeq = ++enrichReqSeqRef.current;
     setIsEnriching(true);
@@ -810,6 +822,7 @@ export function ItemDetailModal({
         if (!isMountedRef.current || enrichReqSeqRef.current !== reqSeq) {
           return;
         }
+        activeEnrichTargetRef.current = null;
         setIsEnriching(false);
       });
   }, [effectiveOpen, resolvedId, isAutoEnrichEligible, needsMetadataOrPoster, fallbackClient]);
@@ -1706,6 +1719,7 @@ export function ItemDetailModal({
       focusTargetById(primaryBtnId);
     }
 
+    activeEnrichTargetRef.current = targetKey;
     const reqSeq = ++enrichReqSeqRef.current;
     setIsEnriching(true);
 
@@ -1731,6 +1745,7 @@ export function ItemDetailModal({
         if (!isMountedRef.current || enrichReqSeqRef.current !== reqSeq) {
           return;
         }
+        activeEnrichTargetRef.current = null;
         setIsEnriching(false);
       });
   }, [resolvedId, isEnriching, getFocusedId, focusTargetById, primaryBtnId, fallbackClient]);

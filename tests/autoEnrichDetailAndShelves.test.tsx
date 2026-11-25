@@ -194,8 +194,9 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
     expect(container.innerHTML).not.toMatch(/\bgap-/);
   });
 
-  it('auto-enriches a TV show with poster_is_placeholder: true even when overview is present', async () => {
+  it('auto-enriches a TV show with poster_is_placeholder: true even when overview is present and normalizes omitted poster_is_placeholder to false', async () => {
     const client = new ApiClient('http://localhost:8492');
+    const onItemUpdated = vi.fn();
     const fetchSpy = vi.spyOn(client, 'fetch').mockResolvedValue({
       status: 'updated',
       details: {
@@ -205,6 +206,7 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
           title: 'Andor',
           poster_url: '/api/v1/artwork/77/poster?v=3',
           media_type: 'show',
+          // Backend omits poster_is_placeholder when false (skip_serializing_if = "Not::not")
         },
         overview: 'Prequel series to Rogue One.',
         episodes: [{ id: 701, title: 'Kassa', season: 1, episode: 1, playback_progress: 0 }],
@@ -229,6 +231,7 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
           item={showWithPlaceholder}
           serverUrl="http://localhost:8492"
           client={client}
+          onItemUpdated={onItemUpdated}
           onPlay={vi.fn()}
           onClose={vi.fn()}
         />
@@ -254,7 +257,107 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
       ).toBe(true);
     });
 
+    expect(onItemUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 77,
+        poster_is_placeholder: false,
+        card: expect.objectContaining({
+          id: 77,
+          poster_is_placeholder: false,
+        }),
+      })
+    );
+    const updatedArg = onItemUpdated.mock.calls[0][0] as MediaItemDetail;
+    expect({ ...showWithPlaceholder, ...updatedArg }.poster_is_placeholder).toBe(false);
+    expect(document.getElementById('detail-fetch-info-btn')).not.toBeInTheDocument();
     expect(screen.getByTestId('probe-focused-id').textContent).toBe('detail-play-btn');
+  });
+
+  it('cancels stale isEnriching status when item transitions in-place while modal stays open', async () => {
+    const client = new ApiClient('http://localhost:8492');
+    const onItemUpdated = vi.fn();
+
+    let resolveItem42!: (val: unknown) => void;
+    const pendingItem42 = new Promise((resolve) => {
+      resolveItem42 = resolve;
+    });
+
+    const fetchSpy = vi.spyOn(client, 'fetch').mockReturnValueOnce(pendingItem42 as Promise<never>);
+
+    const enrichingMovie: MediaItemDetail = {
+      id: 42,
+      title: 'Solaris',
+      overview: undefined,
+      media_type: 'movie',
+      poster_url: '/api/v1/artwork/42/poster',
+      poster_is_placeholder: true,
+    };
+
+    const ineligiblePluginItem: MediaItemDetail = {
+      id: 99,
+      title: 'Plugin Stream Clip',
+      overview: undefined,
+      media_type: 'movie',
+      library_id: 'plugin://youtube/feed',
+      folder_path: 'plugin://youtube/feed',
+    };
+
+    const { rerender } = render(
+      <FocusProvider>
+        <ItemDetailModal
+          isOpen={true}
+          item={enrichingMovie}
+          serverUrl="http://localhost:8492"
+          client={client}
+          onItemUpdated={onItemUpdated}
+          onPlay={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </FocusProvider>
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('detail-enriching-status')).toBeInTheDocument();
+
+    // Transition in-place while modal remains open to an ineligible plugin:// item
+    rerender(
+      <FocusProvider>
+        <ItemDetailModal
+          isOpen={true}
+          item={ineligiblePluginItem}
+          serverUrl="http://localhost:8492"
+          client={client}
+          onItemUpdated={onItemUpdated}
+          onPlay={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </FocusProvider>
+    );
+
+    // Stale "Fetching description & poster…" status must clear immediately
+    expect(screen.getByText('Plugin Stream Clip')).toBeInTheDocument();
+    expect(screen.queryByTestId('detail-enriching-status')).not.toBeInTheDocument();
+    expect(document.getElementById('detail-fetch-info-btn')).not.toBeInTheDocument();
+
+    // Resolving the stale item 42 request afterwards must be ignored
+    await act(async () => {
+      resolveItem42({
+        status: 'updated',
+        details: {
+          id: 42,
+          title: 'Solaris',
+          overview: 'Stale Solaris synopsis should never appear.',
+          poster_url: '/api/v1/artwork/42/poster?v=2',
+          media_type: 'movie',
+        },
+      });
+      await pendingItem42;
+    });
+
+    expect(
+      screen.queryByText('Stale Solaris synopsis should never appear.')
+    ).not.toBeInTheDocument();
+    expect(onItemUpdated).not.toHaveBeenCalled();
   });
 
   it('renders detail-fetch-info-btn when auto-enrich returns unchanged and overview is still missing, triggers force: true on activate, and restores focus cleanly when unmounted', async () => {
@@ -381,6 +484,21 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
       );
       expect(normalized.id).toBe(19);
       expect(normalized.poster_is_placeholder).toBe(true);
+      expect(normalized.card?.poster_is_placeholder).toBe(true);
+
+      const omittedPlaceholder = normalizeMediaItemDetail(
+        {
+          card: {
+            id: 19,
+            title: 'Stalker',
+            poster_url: '/api/v1/artwork/19/poster?v=1',
+            media_type: 'movie',
+          },
+        },
+        19
+      );
+      expect(omittedPlaceholder.poster_is_placeholder).toBe(false);
+      expect(omittedPlaceholder.card?.poster_is_placeholder).toBe(false);
 
       const client = new ApiClient('http://localhost:8492');
       vi.spyOn(client, 'fetch').mockResolvedValueOnce({
@@ -390,7 +508,7 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
             id: 19,
             title: 'Stalker',
             poster_url: '/api/v1/artwork/19/poster?v=1',
-            poster_is_placeholder: false,
+            // omitted poster_is_placeholder on wire when false
             media_type: 'movie',
           },
           overview: 'A guide leads two men through the Zone.',
@@ -402,6 +520,7 @@ describe('Auto-enrich ItemDetailModal & shelf batch API helpers', () => {
       expect(res.details.overview).toBe('A guide leads two men through the Zone.');
       expect(res.details.poster_url).toBe('/api/v1/artwork/19/poster?v=1');
       expect(res.details.poster_is_placeholder).toBe(false);
+      expect(res.details.card?.poster_is_placeholder).toBe(false);
     });
 
     it('filters eligible cards needing posters and session-dedupes batch requests up to 24 IDs silently', async () => {
