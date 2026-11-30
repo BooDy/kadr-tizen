@@ -19,7 +19,7 @@ export interface PlaybackErrorReport {
 }
 
 export function sanitizeDiagnosticText(input: string): string {
-  return input.replace(/((?:unlock_)?token|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
+  return input.replace(/((?:unlock_)?tokens?|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
 }
 
 export async function reportPlaybackError(

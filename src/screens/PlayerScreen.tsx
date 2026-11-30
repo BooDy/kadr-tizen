@@ -1795,7 +1795,7 @@ export function PlayerScreen({
       const pendingTargetMs =
         params.overrideTargetMs !== undefined
           ? params.overrideTargetMs
-          : targetSeekMsRef.current ?? hlsSeekOffsetMsRef.current;
+          : targetSeekMsRef.current ?? (!hasPlayedCurrentStream ? hlsSeekOffsetMsRef.current : null);
       const stage: 'start' | 'seek' | 'midstream' =
         params.overrideStage ??
         (pendingTargetMs !== null && pendingTargetMs > 0

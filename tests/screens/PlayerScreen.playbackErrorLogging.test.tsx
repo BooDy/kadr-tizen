@@ -154,16 +154,17 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
     vi.restoreAllMocks();
   });
 
-  it('sanitizeDiagnosticText redacts token, unlock_token, and unlocked values without corrupting surrounding text', () => {
+  it('sanitizeDiagnosticText redacts token, unlock_token, unlock_tokens, and unlocked values without corrupting surrounding text', () => {
     const raw =
-      'Failed loading "http://192.168.1.10:8492/api/v1/media/101/hls/master.m3u8?video_codec=h264&token=eyJhbGciOi.secret.sig&unlock_token=ut_98765&unlocked=lib1_tok,lib2_tok&start_time=40.000" | container=mp4';
+      'Failed loading "http://192.168.1.10:8492/api/v1/media/101/hls/master.m3u8?video_codec=h264&token=eyJhbGciOi.secret.sig&unlock_token=ut_98765&unlock_tokens=ut_1,ut_2&unlocked=lib1_tok,lib2_tok&start_time=40.000" | container=mp4';
     const sanitized = sanitizeDiagnosticText(raw);
 
     expect(sanitized).toBe(
-      'Failed loading "http://192.168.1.10:8492/api/v1/media/101/hls/master.m3u8?video_codec=h264&token=[REDACTED]&unlock_token=[REDACTED]&unlocked=[REDACTED]&start_time=40.000" | container=mp4'
+      'Failed loading "http://192.168.1.10:8492/api/v1/media/101/hls/master.m3u8?video_codec=h264&token=[REDACTED]&unlock_token=[REDACTED]&unlock_tokens=[REDACTED]&unlocked=[REDACTED]&start_time=40.000" | container=mp4'
     );
     expect(sanitized).not.toContain('eyJhbGciOi');
     expect(sanitized).not.toContain('ut_98765');
+    expect(sanitized).not.toContain('ut_1');
     expect(sanitized).not.toContain('lib1_tok');
   });
 
@@ -371,6 +372,63 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
         (r) => r.body.error_code === 'DRIVER_ERROR'
       );
       expect(driverErrors).toHaveLength(2);
+    });
+  });
+
+  it('classifies post-seek/resumed HLS driver.onError as midstream once onTimeUpdate has fired', async () => {
+    vi.spyOn(playbackApi, 'startPlaybackSession').mockResolvedValue({
+      session_id: 'sess-tv-resume',
+      media_item_id: 101,
+      duration_seconds: 3600,
+      resume_position_seconds: 600,
+    });
+
+    render(
+      <FocusProvider>
+        <PlayerScreen
+          serverUrl="http://127.0.0.1:8492"
+          token="secret-token-123"
+          itemId={101}
+          title="Dexter: New Blood"
+          technical={{ video_codec: 'hevc', audio_codec: 'dts', container: 'mkv' }}
+          apiClient={apiClient}
+          onExit={vi.fn()}
+        />
+      </FocusProvider>
+    );
+
+    await waitFor(() => {
+      const lastCall = mockDriver.init.mock.calls[mockDriver.init.mock.calls.length - 1];
+      expect(lastCall).toBeDefined();
+      expect(lastCall[1]).toContain('/api/v1/media/101/hls/master.m3u8');
+      expect(lastCall[1]).toContain('start_time=600.000');
+    });
+
+    // Session auto-resume populated hlsSeekOffsetMsRef.current = 600000; once onTimeUpdate
+    // fires (hasPlayedCurrentStream = true), a later driver.onError must report 'midstream'.
+    act(() => {
+      mockDriver.timeUpdateCallback?.(25000, 3000000);
+    });
+
+    act(() => {
+      mockDriver.errorCallback?.('AVPlay midstream network stall');
+    });
+
+    await waitFor(() => {
+      const driverErrors = getReportedErrors(fetchSpy).filter(
+        (r) => r.body.error_code === 'DRIVER_ERROR'
+      );
+      expect(driverErrors).toHaveLength(1);
+      expect(driverErrors[0].body).toMatchObject({
+        severity: 'error',
+        error_code: 'DRIVER_ERROR',
+        stage: 'midstream',
+        delivery_mode: 'hls',
+        position_seconds: 625,
+        media_item_id: 101,
+        message: 'AVPlay midstream network stall',
+      });
+      expect(driverErrors[0].body.target_seconds).toBeUndefined();
     });
   });
 
