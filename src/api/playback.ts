@@ -1,6 +1,53 @@
 import { ApiClient } from './client';
 import { PlaybackSession } from '../types/kadr';
 
+export interface PlaybackErrorReport {
+  severity: 'error' | 'warning';
+  client_name?: string;
+  driver?: string;
+  media_item_id?: number;
+  media_title?: string;
+  session_id?: string | null;
+  hls_session_id?: string | null;
+  stage: 'start' | 'seek' | 'midstream';
+  delivery_mode: 'direct' | 'hls';
+  position_seconds?: number;
+  target_seconds?: number;
+  error_code: string;
+  message: string;
+  details?: string;
+}
+
+export function sanitizeDiagnosticText(input: string): string {
+  return input.replace(/((?:unlock_)?token|unlocked)=([^&\s"'|]+)/gi, '$1=[REDACTED]');
+}
+
+export async function reportPlaybackError(
+  serverUrl: string,
+  token: string,
+  report: PlaybackErrorReport
+): Promise<void> {
+  if (!serverUrl || !token || typeof fetch !== 'function') return;
+  const cleanUrl = serverUrl.replace(/\/+$/, '');
+  const sanitized: PlaybackErrorReport = {
+    ...report,
+    message: sanitizeDiagnosticText(report.message),
+    details: report.details ? sanitizeDiagnosticText(report.details) : undefined,
+  };
+  try {
+    await fetch(`${cleanUrl}/api/v1/playback/errors`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(sanitized),
+    }).catch(() => {});
+  } catch {
+    // Never interrupt TV playback or UI recovery on telemetry error
+  }
+}
+
 export async function reportPlaybackProgress(
   serverUrl: string,
   token: string,

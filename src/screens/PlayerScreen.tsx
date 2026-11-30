@@ -17,7 +17,11 @@ import {
   isSupportedOnSamsungTv,
   getPlaybackUrl,
 } from '../player/compatibility';
-import { reportPlaybackProgress } from '../api/playback';
+import {
+  reportPlaybackProgress,
+  reportPlaybackError,
+  type PlaybackErrorReport,
+} from '../api/playback';
 import { ApiClient } from '../api/client';
 import { fetchItemAudioTracks } from '../api/audio';
 import { fetchItemSubtitles } from '../api/subtitles';
@@ -71,7 +75,7 @@ export function formatTime(seconds: number): string {
 
 export function redactStreamUrl(url: string): string {
   if (!url) return '';
-  return url.replace(/([?&](?:token|unlock_tokens?)=)[^&#]+/gi, '$1[REDACTED]');
+  return url.replace(/([?&](?:token|unlock_tokens?|unlocked)=)[^&#]+/gi, '$1[REDACTED]');
 }
 
 export interface PlaybackErrorInfo {
@@ -278,6 +282,7 @@ export function PlayerScreen({
   const hasStartedPlaybackRef = useRef(false);
   const osdDismissedByUserRef = useRef(false);
   const finalFlushedItemRef = useRef<string | null>(null);
+  const reportedErrorKeysRef = useRef<Set<string>>(new Set());
   const prevPlayerStateRef = useRef<PlayerState>(playerState);
   const [isDocumentHidden, setIsDocumentHidden] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.hidden) : false
@@ -292,6 +297,7 @@ export function PlayerScreen({
     hasStartedPlaybackRef.current = false;
     osdDismissedByUserRef.current = false;
     finalFlushedItemRef.current = null;
+    reportedErrorKeysRef.current.clear();
     pauseAfterRestoreRef.current = false;
     restoreResumeMsRef.current = null;
   }, [itemId]);
@@ -613,6 +619,7 @@ export function PlayerScreen({
   );
 
   const clearPlaybackErrorState = useCallback(() => {
+    reportedErrorKeysRef.current.clear();
     setPlaybackError(null);
     playbackErrorRef.current = null;
     setShowDetailsModal(false);
@@ -945,6 +952,7 @@ export function PlayerScreen({
     hlsTranscodeFailedRef.current = false;
     hlsUnavailableForItemRef.current = false;
     directStreamTriedRef.current = false;
+    reportedErrorKeysRef.current.clear();
     audioEndedHandledItemIdRef.current = null;
     hlsSeekOffsetMsRef.current = null;
     sessionResumeMsRef.current = 0;
@@ -1772,6 +1780,76 @@ export function PlayerScreen({
       buildMediaHints(activeTech, initialMediaHintsAudioIdx, audioTracksRef.current)
     );
 
+    const probeAbortController = new AbortController();
+    let activeHlsSessionId: string | null = null;
+
+    const emitPlaybackIssue = (params: {
+      severity: 'error' | 'warning';
+      errorCode: string;
+      message: string;
+      overrideStage?: 'start' | 'seek' | 'midstream';
+      overrideTargetMs?: number | null;
+      extraDetails?: string;
+    }) => {
+      const numericId = typeof itemId === 'number' ? itemId : parseInt(String(itemId), 10);
+      const pendingTargetMs =
+        params.overrideTargetMs !== undefined
+          ? params.overrideTargetMs
+          : targetSeekMsRef.current ?? hlsSeekOffsetMsRef.current;
+      const stage: 'start' | 'seek' | 'midstream' =
+        params.overrideStage ??
+        (pendingTargetMs !== null && pendingTargetMs > 0
+          ? 'seek'
+          : hasPlayedCurrentStream || hasStartedPlaybackRef.current
+            ? 'midstream'
+            : 'start');
+      const deliveryMode: 'direct' | 'hls' = isHls ? 'hls' : 'direct';
+      const targetSeconds =
+        pendingTargetMs !== null && pendingTargetMs !== undefined && pendingTargetMs >= 0
+          ? Math.floor(pendingTargetMs / 1000)
+          : undefined;
+      const dedupKey = `${params.errorCode}:${stage}:${deliveryMode}:${targetSeconds ?? ''}`;
+      if (reportedErrorKeysRef.current.has(dedupKey)) {
+        return;
+      }
+      reportedErrorKeysRef.current.add(dedupKey);
+
+      const tech = technicalInfoRef.current ?? technical;
+      const detailParts: string[] = [];
+      if (tech) {
+        detailParts.push(
+          `container=${tech.container || 'unknown'} | video=${tech.video_codec || 'none'} | audio=${tech.audio_codec || 'none'}`
+        );
+      }
+      detailParts.push(`url=${redactStreamUrl(streamUrl)}`);
+      if (params.extraDetails) {
+        detailParts.push(params.extraDetails);
+      }
+
+      const payload: PlaybackErrorReport = {
+        severity: params.severity,
+        client_name: isBrowserEnv ? 'Tizen Web Harness' : 'Tizen TV',
+        driver: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
+        media_item_id: Number.isFinite(numericId) ? numericId : undefined,
+        media_title: title || undefined,
+        session_id: sessionManager.getSessionId(),
+        hls_session_id: activeHlsSessionId,
+        stage,
+        delivery_mode: deliveryMode,
+        position_seconds: Math.max(0, Math.floor(positionMsRef.current / 1000)),
+        target_seconds: targetSeconds,
+        error_code: params.errorCode,
+        message: params.message,
+        details: detailParts.join('\n'),
+      };
+
+      try {
+        void reportPlaybackError(serverUrl, token, payload);
+      } catch {
+        // Guard against partial module mocks in tests or synchronous telemetry errors
+      }
+    };
+
     const bufferWatchdog = setTimeout(() => {
       if (
         playerStateRef.current !== 'playing' &&
@@ -1779,6 +1857,11 @@ export function PlayerScreen({
         !(playerStateRef.current === 'paused' && !pauseAfterRestoreRef.current)
       ) {
         console.error('[PlayerScreen] 10s buffering timeout fired');
+        emitPlaybackIssue({
+          severity: 'error',
+          errorCode: 'BUFFER_WATCHDOG_TIMEOUT',
+          message: 'Buffering timeout after 10s',
+        });
         driver.destroy();
         setPlayerState('error');
         playerStateRef.current = 'error';
@@ -1876,9 +1959,6 @@ export function PlayerScreen({
       }
     });
 
-    const probeAbortController = new AbortController();
-    let activeHlsSessionId: string | null = null;
-
     // Releases the server-side ffmpeg transcode for an HLS session we no longer need
     const deleteHlsSession = (sessionId: string) => {
       if (typeof fetch !== 'function') return;
@@ -1902,6 +1982,11 @@ export function PlayerScreen({
       pauseAfterRestoreRef.current = false;
       restoreResumeMsRef.current = null;
       if (isHls && hlsProbeSucceeded && !hasPlayedCurrentStream && canDirectPlayCodecs()) {
+        emitPlaybackIssue({
+          severity: 'warning',
+          errorCode: 'HLS_TO_DIRECT_FALLBACK',
+          message: `HLS playback failed before start (${err || 'unknown'}); switching to Direct Play`,
+        });
         if (activeHlsSessionId) {
           const idToDelete = activeHlsSessionId;
           activeHlsSessionId = null;
@@ -1913,10 +1998,16 @@ export function PlayerScreen({
         return;
       }
       console.error('[PlayerScreen] Playback error:', err);
+      const errMsg = err || 'Playback failed';
+      emitPlaybackIssue({
+        severity: 'error',
+        errorCode: 'DRIVER_ERROR',
+        message: errMsg,
+      });
       setPlayerState('error');
       playerStateRef.current = 'error';
       setPlaybackError({
-        message: err || 'Playback failed',
+        message: errMsg,
         streamUrl,
         driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
       });
@@ -1932,6 +2023,13 @@ export function PlayerScreen({
           effectiveForceHtml5 || isBrowserEnv
         )
       ) {
+        emitPlaybackIssue({
+          severity: 'warning',
+          errorCode: 'DIRECT_SEEK_HLS_FALLBACK',
+          overrideStage: 'seek',
+          overrideTargetMs: failedTargetMs,
+          message: `Direct Play seek to ${Math.floor(failedTargetMs / 1000)}s failed; switching to HLS`,
+        });
         hlsSeekOffsetMsRef.current = failedTargetMs;
         setUseHls(true);
         setHlsSeekOffsetMs(failedTargetMs);
@@ -1965,12 +2063,19 @@ export function PlayerScreen({
           ? driver.init(containerRef.current, streamUrl, initialDriverTime, initHints)
           : driver.init(containerRef.current, streamUrl, initialDriverTime);
       const handleInitError = (err: any) => {
+        if (!isMounted || driverRef.current !== driver) return;
         clearTimeout(bufferWatchdog);
         console.error('[PlayerScreen] Driver init failed:', err);
+        const errMsg = err?.message || String(err);
+        emitPlaybackIssue({
+          severity: 'error',
+          errorCode: 'DRIVER_INIT_FAILED',
+          message: errMsg,
+        });
         setPlayerState('error');
         playerStateRef.current = 'error';
         setPlaybackError({
-          message: err?.message || String(err),
+          message: errMsg,
           streamUrl,
           driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
         });
@@ -2042,6 +2147,11 @@ export function PlayerScreen({
             // (e.g. HTTP 500 ffmpeg crash on audio-less videos `#1346`, 409 PLAYBACK_DIRECT_ONLY,
             // or 404/501/503 where Direct Stream `/api/v1/stream/{id}` can play).
             clearTimeout(bufferWatchdog);
+            emitPlaybackIssue({
+              severity: 'warning',
+              errorCode: 'HLS_TO_DIRECT_FALLBACK',
+              message: `HLS pre-flight returned HTTP ${probeRes.status}; switching to Direct Play`,
+            });
             hlsAutoFallbackDoneRef.current = true;
             if (isTranscoderCrashStatus) {
               hlsTranscodeFailedRef.current = true;
@@ -2071,11 +2181,18 @@ export function PlayerScreen({
           } catch {
             // Keep default serverErr
           }
+          if (!isMounted) return;
 
+          const missingMsg = `Media File Missing: ${serverErr} (HTTP 404)`;
+          emitPlaybackIssue({
+            severity: 'error',
+            errorCode: 'STREAM_PROBE_FAILED',
+            message: missingMsg,
+          });
           setPlayerState('error');
           playerStateRef.current = 'error';
           setPlaybackError({
-            message: `Media File Missing: ${serverErr} (HTTP 404)`,
+            message: missingMsg,
             streamUrl,
             driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
             statusCode: 404,
@@ -2102,6 +2219,11 @@ export function PlayerScreen({
           const formattedErr = /^transcoding failed/i.test(serverErr.trim())
             ? `${serverErr} (HTTP ${probeRes.status})`
             : `Transcoding failed: ${serverErr} (HTTP ${probeRes.status})`;
+          emitPlaybackIssue({
+            severity: 'error',
+            errorCode: 'STREAM_PROBE_FAILED',
+            message: formattedErr,
+          });
           setPlayerState('error');
           playerStateRef.current = 'error';
           setPlaybackError({
@@ -2139,6 +2261,11 @@ export function PlayerScreen({
         }
         // Non-blocking probe failure (e.g. network glitch): proceed with driver init
         console.warn('[PlayerScreen] Pre-flight probe failed, falling back to driver init:', err);
+        emitPlaybackIssue({
+          severity: 'error',
+          errorCode: 'STREAM_PROBE_FAILED',
+          message: `Pre-flight stream probe failed: ${err?.message || String(err)}`,
+        });
       }
 
       if (!isMounted) return;
