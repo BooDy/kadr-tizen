@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 
 import postcss from 'postcss';
 import { buildBootErrorTrapScriptTag } from './src/utils/bootTrapScript';
+import { downlevelOkColors } from './src/utils/cssColorDownlevel';
 
 function tizenClassicBundlePlugin() {
   return {
@@ -111,12 +112,8 @@ function tizenClassicBundlePlugin() {
           if (!cleanCss.includes('--spacing:')) {
             cleanCss = ':root { --spacing: 0.25rem; }\n' + cleanCss;
           }
-          // Downlevel modern color functions to standard rgba/hex for Chromium 69 compatibility
-          cleanCss = cleanCss
-            .replace(/oklab\([^)]*?\/\s*([0-9.]+)\)/g, (_m, a) => `rgba(255, 184, 0, ${a})`)
-            .replace(/oklab\([^)]+\)/g, '#FFB800')
-            .replace(/oklch\([^)]*?\/\s*([0-9.]+)\)/g, (_m, a) => `rgba(255, 107, 0, ${a})`)
-            .replace(/oklch\([^)]+\)/g, '#FF6B00');
+          // Downlevel modern color functions to accurate rgb()/rgba() for Chromium 69 compatibility
+          cleanCss = downlevelOkColors(cleanCss);
 
           // Emit standalone assets/style.css
           this.emitFile({

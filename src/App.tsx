@@ -2,11 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { FocusProvider } from './navigation/FocusContext';
 import { ApiClient } from './api/client';
 import { listProfiles, authenticatePin } from './api/auth';
-import {
-  fetchMediaItem,
-  MediaItemDetail,
-  resetAutoEnrichSessionCache,
-} from './api/items';
+import { fetchMediaItem, MediaItemDetail } from './api/items';
 import { unlockLibrary } from './api/libraries';
 import { subscribeEvents, PlaylistUpdatedPayload } from './api/events';
 import { ProfileCard, FolderImage, UserRole } from './types/kadr';
@@ -197,7 +193,9 @@ export default function App() {
       if (type === 'layout:changed') {
         setScreenRefreshKey((k) => k + 1);
       } else if (type === 'library:updated') {
-        setScreenRefreshKey((k) => k + 1);
+        // Deliberately no home-screen refresh: the server emits this for background work (e.g.
+        // metadata enrichment), and reloading the whole layout on each one starved remote input.
+        // Updated info is persisted on the server and shows up the next time a screen loads.
         setFolderRefreshKey((k) => k + 1);
         setPlaylistRefreshKey((k) => k + 1);
       } else if (type === 'playlist:updated') {
@@ -284,7 +282,6 @@ export default function App() {
     sessionProgressRef.current.clear();
     client.clearLibraryUnlockTokens();
     resetSavedSearchState();
-    resetAutoEnrichSessionCache();
     setView('connect');
   };
 
@@ -808,23 +805,6 @@ export default function App() {
                 setPlaylistRefreshKey((k) => k + 1);
               }}
               onWatchStateChange={handleWatchStateChange}
-              onItemUpdated={(updated) => {
-                const updatedId = String(updated.id ?? updated.card?.id ?? '');
-                setActiveItem((prev) => {
-                  if (!prev) return prev;
-                  const prevId = String(prev.id ?? prev.card?.id ?? '');
-                  return !prevId || !updatedId || prevId === updatedId ? updated : prev;
-                });
-                setSuspendedItemDetail((prev) => {
-                  if (!prev) return prev;
-                  const suspId = String(prev.item.id ?? prev.item.card?.id ?? '');
-                  return suspId && suspId === updatedId ? { ...prev, item: updated } : prev;
-                });
-                setScreenRefreshKey((k) => k + 1);
-                if (folderBrowserState) {
-                  setFolderRefreshKey((k) => k + 1);
-                }
-              }}
               onLockedLibrary={(libraryId) => {
                 if (libraryId) {
                   client.removeLibraryUnlockToken(libraryId);

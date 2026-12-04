@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import type { ReactNode } from 'react';
-import { CardViewModel, ScreenLayout, ScreenSummary } from '../types/ast';
+import { ScreenLayout, ScreenSummary } from '../types/ast';
 import { ApiClient } from '../api/client';
 import { fetchScreens, fetchScreenLayout } from '../api/screens';
 import { fetchLibraries, LibrarySummary } from '../api/libraries';
@@ -21,11 +21,7 @@ import {
   isSettingsLeftmostNodeId,
 } from './SettingsView';
 import { PlaylistDetailModal, PlaylistQueuePlayItem } from './PlaylistDetailModal';
-import {
-  MediaItemDetail,
-  collectCardsNeedingEnrich,
-  enqueueAutoEnrichBatch,
-} from '../api/items';
+import { MediaItemDetail } from '../api/items';
 import { PlaylistItem } from './PlayerScreen';
 import type { UserRole } from '../types/kadr';
 import {
@@ -1276,24 +1272,6 @@ export function BrowseScreen({
   const currentLibInfo = getLibraryInfo(activeTab);
   const isCurrentScreenLocked = Boolean(currentLibInfo?.isPrivate && !currentLibInfo.isUnlocked);
 
-  useEffect(() => {
-    if (!layout || isCurrentScreenLocked) return;
-    const cards: CardViewModel[] = [];
-    for (const widget of layout.widgets) {
-      if (widget.type === 'hero_banner' && widget.data) {
-        cards.push(widget.data);
-      } else if (
-        (widget.type === 'carousel' || widget.type === 'grid') &&
-        Array.isArray(widget.items)
-      ) {
-        cards.push(...widget.items);
-      }
-    }
-    const ids = collectCardsNeedingEnrich(cards);
-    if (ids.length > 0) {
-      void enqueueAutoEnrichBatch(client, ids);
-    }
-  }, [layout, client, isCurrentScreenLocked]);
   const isPluginLibrary = Boolean(
     (currentLibInfo?.lib as { path?: string } | undefined)?.path?.startsWith('plugin://')
   );

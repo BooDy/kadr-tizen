@@ -837,15 +837,16 @@ describe('App State Machine & Router', () => {
     });
     expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(1);
 
-    // Trigger library:updated SSE event -> verifies BrowseScreen layout and folder re-fetch
+    // Trigger library:updated SSE event -> verifies folder re-fetch, but no BrowseScreen layout
+    // reload (enrichment emits this per batch; reloading the layout chained more batches)
     act(() => {
       eventCallback!('library:updated', { library_id: 'lib-movies' });
     });
 
     await waitFor(() => {
-      expect(screensApi.fetchScreenLayout).toHaveBeenCalledTimes(3);
       expect(foldersApi.fetchLibraryFolders).toHaveBeenCalledTimes(2);
     });
+    expect(screensApi.fetchScreenLayout).toHaveBeenCalledTimes(2);
 
     // Close folder browser modal
     // Back steps up one folder at a time and closes the browser once the library root is reached

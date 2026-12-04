@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ApiClient } from '../api/client';
-import { MediaItemDetail, autoEnrichMediaItem } from '../api/items';
+import { MediaItemDetail } from '../api/items';
 import { EpisodeCard } from '../types/kadr';
 import { useFocusStore, useIsFocused } from '../navigation/FocusContext';
 import { isTextInputElement, useFocusable } from '../navigation/useFocusable';
@@ -24,7 +24,6 @@ import {
   CheckCircle2,
   PlayCircle,
   ListPlus,
-  Sparkles,
 } from 'lucide-react';
 import { PlaylistItem } from './PlayerScreen';
 import {
@@ -55,31 +54,6 @@ function isEpisodeControlId(id: string | null | undefined): boolean {
     id.startsWith('episode-range-pill-') ||
     id.startsWith('episode-action-')
   );
-}
-
-function hasFresherEnrichedDetails(
-  incoming: MediaItemDetail | null | undefined,
-  currentOverview: string | undefined,
-  currentPosterUrl: string | undefined,
-  currentIsPlaceholderPoster: boolean
-): boolean {
-  if (!incoming) return false;
-  const nextOverview = typeof incoming.overview === 'string' ? incoming.overview.trim() : '';
-  if (nextOverview.length > 0 && !currentOverview) {
-    return true;
-  }
-  const nextPosterUrl = (incoming.card?.poster_url ?? incoming.poster_url ?? '').trim();
-  const nextIsPlaceholder = Boolean(
-    incoming.card?.poster_is_placeholder ?? incoming.poster_is_placeholder
-  );
-  if (
-    nextPosterUrl.length > 0 &&
-    !nextIsPlaceholder &&
-    (!currentPosterUrl || currentIsPlaceholderPoster || nextPosterUrl !== currentPosterUrl)
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function resolveDefaultActiveEpisodeId(
@@ -131,7 +105,6 @@ export interface ItemDetailModalProps {
   onPlaylistChanged?: () => void;
   onWatchStateChange?: (itemIds: Array<number | string>, watched: boolean) => Promise<void> | void;
   onLockedLibrary?: (libraryId: string) => void;
-  onItemUpdated?: (updated: MediaItemDetail) => void;
 }
 
 interface PrimaryDetailActionButtonProps {
@@ -683,17 +656,11 @@ export function ItemDetailModal({
   onPlaylistChanged,
   onWatchStateChange,
   onLockedLibrary,
-  onItemUpdated,
 }: ItemDetailModalProps) {
   const onViewStateChangeRef = useRef(onViewStateChange);
   useEffect(() => {
     onViewStateChangeRef.current = onViewStateChange;
   }, [onViewStateChange]);
-
-  const onItemUpdatedRef = useRef(onItemUpdated);
-  useEffect(() => {
-    onItemUpdatedRef.current = onItemUpdated;
-  }, [onItemUpdated]);
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -764,112 +731,6 @@ export function ItemDetailModal({
       effectiveItem?.media_type === 'show' ||
       (effectiveItem?.episodes && effectiveItem.episodes.length > 0)
   );
-
-  const resolvedMediaType = (
-    effectiveItem?.media_type ??
-    effectiveItem?.card?.media_type ??
-    (isShow ? 'show' : '')
-  ).toLowerCase();
-  const isPlaceholderPoster = Boolean(
-    effectiveItem?.poster_is_placeholder ?? effectiveItem?.card?.poster_is_placeholder
-  );
-  const isAutoEnrichEligible =
-    resolvedId !== undefined &&
-    resolvedId !== null &&
-    !String(resolvedLibraryId ?? '').startsWith('plugin://') &&
-    !String(resolvedFolderPath ?? '').startsWith('plugin://') &&
-    (resolvedMediaType === 'movie' ||
-      resolvedMediaType === 'show' ||
-      resolvedMediaType === 'anime' ||
-      isShow);
-  const needsMetadataOrPoster =
-    !resolvedOverview || !resolvedPosterUrl || isPlaceholderPoster;
-
-  const [isEnriching, setIsEnriching] = useState(false);
-  const autoCheckedIdsRef = useRef<Set<string>>(new Set());
-  const activeEnrichTargetRef = useRef<string | null>(null);
-  const enrichReqSeqRef = useRef(0);
-  const currentItemKeyRef = useRef<string | null>(null);
-  currentItemKeyRef.current =
-    effectiveOpen && resolvedId !== undefined && resolvedId !== null ? String(resolvedId) : null;
-  const latestMetaStateRef = useRef({
-    resolvedOverview,
-    resolvedPosterUrl,
-    isPlaceholderPoster,
-  });
-  latestMetaStateRef.current = {
-    resolvedOverview,
-    resolvedPosterUrl,
-    isPlaceholderPoster,
-  };
-
-  useEffect(() => {
-    if (!effectiveOpen || resolvedId === undefined || resolvedId === null) {
-      autoCheckedIdsRef.current.clear();
-      activeEnrichTargetRef.current = null;
-      enrichReqSeqRef.current += 1;
-      setIsEnriching(false);
-      return;
-    }
-
-    const targetKey = String(resolvedId);
-    if (activeEnrichTargetRef.current !== null && activeEnrichTargetRef.current !== targetKey) {
-      activeEnrichTargetRef.current = null;
-      enrichReqSeqRef.current += 1;
-      setIsEnriching(false);
-    }
-
-    if (!isAutoEnrichEligible || !needsMetadataOrPoster) {
-      activeEnrichTargetRef.current = null;
-      enrichReqSeqRef.current += 1;
-      setIsEnriching(false);
-      return;
-    }
-
-    if (autoCheckedIdsRef.current.has(targetKey)) {
-      return;
-    }
-    autoCheckedIdsRef.current.add(targetKey);
-    activeEnrichTargetRef.current = targetKey;
-
-    const reqSeq = ++enrichReqSeqRef.current;
-    setIsEnriching(true);
-
-    Promise.resolve(autoEnrichMediaItem(fallbackClient, resolvedId, false))
-      .then((res) => {
-        if (
-          !res ||
-          !isMountedRef.current ||
-          enrichReqSeqRef.current !== reqSeq ||
-          currentItemKeyRef.current !== targetKey
-        ) {
-          return;
-        }
-        const cur = latestMetaStateRef.current;
-        if (
-          res.status === 'updated' ||
-          hasFresherEnrichedDetails(
-            res.details,
-            cur.resolvedOverview,
-            cur.resolvedPosterUrl,
-            cur.isPlaceholderPoster
-          )
-        ) {
-          setLocalItem(res.details);
-          onItemUpdatedRef.current?.(res.details);
-        }
-      })
-      .catch(() => {
-        // Ignore auto-enrich network/server errors cleanly
-      })
-      .finally(() => {
-        if (!isMountedRef.current || enrichReqSeqRef.current !== reqSeq) {
-          return;
-        }
-        activeEnrichTargetRef.current = null;
-        setIsEnriching(false);
-      });
-  }, [effectiveOpen, resolvedId, isAutoEnrichEligible, needsMetadataOrPoster, fallbackClient]);
 
   const episodes = useMemo(() => effectiveItem?.episodes || [], [effectiveItem?.episodes]);
 
@@ -1742,67 +1603,6 @@ export function ItemDetailModal({
     onBrowseFolder?.(resolvedLibraryId, resolvedFolderPath);
   }, [resolvedLibraryId, resolvedFolderPath, notifyViewState, getFocusedId, onBrowseFolder]);
 
-  const showFetchInfoBtn = Boolean(
-    isAutoEnrichEligible && needsMetadataOrPoster && !isEnriching
-  );
-
-  useLayoutEffect(() => {
-    if (!effectiveOpen || showFetchInfoBtn) return;
-    if (getFocusedId() === 'detail-fetch-info-btn') {
-      focusTargetById(primaryBtnId);
-    }
-  }, [effectiveOpen, showFetchInfoBtn, getFocusedId, focusTargetById, primaryBtnId]);
-
-  const handleManualFetchInfo = useCallback(() => {
-    if (resolvedId === undefined || resolvedId === null || isEnriching) return;
-    const targetKey = String(resolvedId);
-    const wasFetchBtnFocused =
-      getFocusedId() === 'detail-fetch-info-btn' ||
-      (typeof document !== 'undefined' && document.activeElement?.id === 'detail-fetch-info-btn');
-    if (wasFetchBtnFocused) {
-      focusTargetById(primaryBtnId);
-    }
-
-    activeEnrichTargetRef.current = targetKey;
-    const reqSeq = ++enrichReqSeqRef.current;
-    setIsEnriching(true);
-
-    Promise.resolve(autoEnrichMediaItem(fallbackClient, resolvedId, true))
-      .then((res) => {
-        if (
-          !res ||
-          !isMountedRef.current ||
-          enrichReqSeqRef.current !== reqSeq ||
-          currentItemKeyRef.current !== targetKey
-        ) {
-          return;
-        }
-        const cur = latestMetaStateRef.current;
-        if (
-          res.status === 'updated' ||
-          hasFresherEnrichedDetails(
-            res.details,
-            cur.resolvedOverview,
-            cur.resolvedPosterUrl,
-            cur.isPlaceholderPoster
-          )
-        ) {
-          setLocalItem(res.details);
-          onItemUpdatedRef.current?.(res.details);
-        }
-      })
-      .catch(() => {
-        // Ignore manual enrich errors cleanly
-      })
-      .finally(() => {
-        if (!isMountedRef.current || enrichReqSeqRef.current !== reqSeq) {
-          return;
-        }
-        activeEnrichTargetRef.current = null;
-        setIsEnriching(false);
-      });
-  }, [resolvedId, isEnriching, getFocusedId, focusTargetById, primaryBtnId, fallbackClient]);
-
   const canAddToPlaylist =
     resolvedId !== undefined && resolvedId !== null && String(resolvedId) !== '';
 
@@ -1994,7 +1794,6 @@ export function ItemDetailModal({
   const clearProgressOrder = hasClearProgressBtn ? nextActionOrder++ : undefined;
   const browseFolderOrder = hasBrowseFolderBtn ? nextActionOrder++ : undefined;
   const addPlaylistOrder = canAddToPlaylist ? nextActionOrder++ : undefined;
-  const fetchInfoOrder = showFetchInfoBtn ? nextActionOrder++ : undefined;
   const closeActionOrder = nextActionOrder++;
 
   const backdrop = formatImageUrl(resolvedBackdropUrl);
@@ -2151,13 +1950,6 @@ export function ItemDetailModal({
                     } leading-relaxed font-normal`}
                   >
                     {resolvedOverview}
-                  </p>
-                ) : isEnriching ? (
-                  <p
-                    data-testid="detail-enriching-status"
-                    className="text-[#a8a29e] italic text-lg mb-5"
-                  >
-                    Fetching description &amp; poster…
                   </p>
                 ) : null}
               </div>
@@ -2316,22 +2108,6 @@ export function ItemDetailModal({
                     }
                     label="Add to Playlist"
                     onActivate={handleOpenAddToPlaylist}
-                    onFocusAction={handleModalFocusChange}
-                  />
-                )}
-
-                {showFetchInfoBtn && (
-                  <SecondaryDetailActionButton
-                    id="detail-fetch-info-btn"
-                    order={fetchInfoOrder}
-                    icon={
-                      <Sparkles
-                        className="w-5 h-5 mr-2.5 text-[#ffb871] shrink-0"
-                        style={{ marginRight: '10px' }}
-                      />
-                    }
-                    label="Fetch Info"
-                    onActivate={handleManualFetchInfo}
                     onFocusAction={handleModalFocusChange}
                   />
                 )}
