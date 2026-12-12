@@ -1516,6 +1516,7 @@ describe('BrowseScreen', () => {
       'nav-screen-movies',
       'nav-screen-shows',
       'nav-screen-search',
+      'nav-screen-favorites',
       'nav-screen-playlists',
       'nav-screen-settings',
     ]);
@@ -1751,6 +1752,7 @@ describe('BrowseScreen', () => {
       'nav-screen-movies',
       'nav-screen-shows',
       'nav-screen-search',
+      'nav-screen-favorites',
       'nav-screen-playlists',
       'nav-screen-settings',
     ]);
@@ -1761,7 +1763,7 @@ describe('BrowseScreen', () => {
     });
     expect(document.activeElement?.id).toBe('nav-screen-home');
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       act(() => {
         fireEvent.keyDown(window, { key: 'ArrowDown', keyCode: TVKeys.DOWN });
       });

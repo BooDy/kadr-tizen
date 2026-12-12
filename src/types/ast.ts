@@ -17,6 +17,7 @@ export interface CardViewModel {
   badge?: string;
   season?: number;
   episode?: number;
+  is_favorite?: boolean;
 }
 
 export interface HeroBannerWidgetNode {

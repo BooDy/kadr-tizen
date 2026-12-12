@@ -9,6 +9,12 @@ import { TVButton } from '../components/tv/TVButton';
 import { SidebarCard } from '../components/tv/SidebarCard';
 import { PlaylistsView } from './PlaylistsView';
 import {
+  FavoritesView,
+  getFirstFavoritesFocusableId,
+  isFavoritesContentNodeId,
+  isFavoritesLeftmostNodeId,
+} from './FavoritesView';
+import {
   SearchView,
   getFirstSearchFocusableId,
   isSearchContentNodeId,
@@ -34,6 +40,7 @@ import {
   Server,
   Folder,
   ListVideo,
+  Heart,
   Search,
   Settings,
 } from 'lucide-react';
@@ -65,12 +72,14 @@ export interface BrowseScreenProps {
   onLockedLibrary?: (libraryId: string) => void;
   onBrowseFolder?: (libraryId: string, folderPath?: string) => void;
   onOpenPlaylist?: (playlistId: string) => void;
+  onPlayQueue?: (items: PlaylistQueuePlayItem[], startIndex: number) => void;
   onTabChange?: (tab: string) => void;
   initialTab?: string;
   initialFocusId?: string | null;
   onContentFocusChange?: (id: string | null) => void;
   refreshKey?: number;
   playlistRefreshKey?: number;
+  favoritesRefreshKey?: number;
   libraries?: LibrarySummary[];
 }
 
@@ -161,6 +170,9 @@ function isLeftmostContentNode(
   if (activeTab === 'search') {
     return isSearchLeftmostNodeId(id);
   }
+  if (activeTab === 'favorites') {
+    return isFavoritesLeftmostNodeId(id);
+  }
   if (activeTab === 'settings') {
     return isSettingsLeftmostNodeId(id);
   }
@@ -231,6 +243,12 @@ function isValidContentNode(
   if (activeTab === 'search') {
     return Boolean(
       isSearchContentNodeId(id) &&
+        (typeof document === 'undefined' || document.getElementById(id))
+    );
+  }
+  if (activeTab === 'favorites') {
+    return Boolean(
+      isFavoritesContentNodeId(id) &&
         (typeof document === 'undefined' || document.getElementById(id))
     );
   }
@@ -503,8 +521,20 @@ const BrowseSidebar = memo(function BrowseSidebar({
           onSelect={() => onSelectScreen('search')}
         />
         <SidebarCard
-          id="nav-screen-playlists"
+          id="nav-screen-favorites"
           order={screenItems.length + 2}
+          selected={activeTab === 'favorites'}
+          focused={sidebarFocusedId === 'nav-screen-favorites'}
+          expanded={isSidebarFocused}
+          title="Favorites"
+          subtitle="Saved movies, shows & music"
+          chip="/favorites"
+          tile={<Heart className="w-6 h-6" />}
+          onSelect={() => onSelectScreen('favorites')}
+        />
+        <SidebarCard
+          id="nav-screen-playlists"
+          order={screenItems.length + 3}
           selected={activeTab === 'playlists'}
           focused={sidebarFocusedId === 'nav-screen-playlists'}
           expanded={isSidebarFocused}
@@ -516,7 +546,7 @@ const BrowseSidebar = memo(function BrowseSidebar({
         />
         <SidebarCard
           id="nav-screen-settings"
-          order={screenItems.length + 3}
+          order={screenItems.length + 4}
           selected={activeTab === 'settings'}
           focused={sidebarFocusedId === 'nav-screen-settings'}
           expanded={isSidebarFocused}
@@ -535,7 +565,7 @@ const BrowseSidebar = memo(function BrowseSidebar({
       >
         <SidebarCard
           id="nav-switch-profile"
-          order={screenItems.length + 4}
+          order={screenItems.length + 5}
           selected={false}
           focused={sidebarFocusedId === 'nav-switch-profile'}
           expanded={isSidebarFocused}
@@ -601,11 +631,14 @@ interface BrowseMainContentProps {
   currentUsername?: string;
   currentUserRole?: UserRole;
   playlistsRefreshToken: number;
+  favoritesRefreshKey?: number;
   searchRefreshKey?: number;
   searchInitialFocusId?: string | null;
   hasSwitchServer: boolean;
   onOpenPlaylist: (playlistId: string) => void;
+  onPlayQueue?: (items: PlaylistQueuePlayItem[], startIndex: number) => void;
   onNavigateToSearchSidebar: () => void;
+  onNavigateToFavoritesSidebar: () => void;
   onNavigateToSettingsSidebar: () => void;
   onSearchInitialFocusConsumed?: () => void;
   onLockedLibrary?: (libraryId: string) => void;
@@ -635,11 +668,14 @@ const BrowseMainContent = memo(function BrowseMainContent({
   currentUsername,
   currentUserRole,
   playlistsRefreshToken,
+  favoritesRefreshKey,
   searchRefreshKey,
   searchInitialFocusId,
   hasSwitchServer,
   onOpenPlaylist,
+  onPlayQueue,
   onNavigateToSearchSidebar,
+  onNavigateToFavoritesSidebar,
   onNavigateToSettingsSidebar,
   onSearchInitialFocusConsumed,
   onLockedLibrary,
@@ -664,6 +700,16 @@ const BrowseMainContent = memo(function BrowseMainContent({
           onSelectItem={onSelectItem}
           onPlayItem={onPlayItem}
           onNavigateToSidebar={onNavigateToSearchSidebar}
+        />
+      ) : activeTab === 'favorites' ? (
+        <FavoritesView
+          client={client}
+          serverUrl={serverUrl}
+          token={token}
+          refreshKey={favoritesRefreshKey}
+          onSelectItem={onSelectItem}
+          onPlayQueue={onPlayQueue}
+          onNavigateToSidebar={onNavigateToFavoritesSidebar}
         />
       ) : activeTab === 'playlists' ? (
         <PlaylistsView
@@ -826,12 +872,14 @@ export function BrowseScreen({
   onLockedLibrary,
   onBrowseFolder,
   onOpenPlaylist,
+  onPlayQueue,
   onTabChange,
   initialTab,
   initialFocusId,
   onContentFocusChange,
   refreshKey,
   playlistRefreshKey,
+  favoritesRefreshKey,
   libraries: propLibraries,
 }: BrowseScreenProps) {
   const [screens, setScreens] = useState<ScreenSummary[]>([]);
@@ -840,7 +888,10 @@ export function BrowseScreen({
   const [activeTab, setActiveTab] = useState<string>(initialTab || 'home');
   const [layout, setLayout] = useState<ScreenLayout | null>(null);
   const [loading, setLoading] = useState(
-    initialTab !== 'playlists' && initialTab !== 'search' && initialTab !== 'settings'
+    initialTab !== 'playlists' &&
+      initialTab !== 'favorites' &&
+      initialTab !== 'search' &&
+      initialTab !== 'settings'
   );
   const [layoutError, setLayoutError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState<number>(0);
@@ -932,6 +983,7 @@ export function BrowseScreen({
           setActiveTab((prev) => {
             if (
               prev === 'playlists' ||
+              prev === 'favorites' ||
               prev === 'search' ||
               prev === 'settings' ||
               (prev && data.some((s) => s.id === prev))
@@ -984,6 +1036,22 @@ export function BrowseScreen({
   }, [focusedId, activeTrap, layout, activeTab]);
 
   useEffect(() => {
+    if (activeTab === 'favorites') {
+      loadedLayoutTabRef.current = null;
+      setLayout(null);
+      setLayoutError(null);
+      setLoading(false);
+      if (focusedIdRef.current === null && !isModalActive(activeTrapRef.current)) {
+        const targetId =
+          initialFocusId && isValidContentNode(initialFocusId, null, 'favorites')
+            ? initialFocusId
+            : getFirstFavoritesFocusableId();
+        if (targetId) {
+          setFocusedId(targetId);
+        }
+      }
+      return;
+    }
     if (activeTab === 'playlists') {
       loadedLayoutTabRef.current = null;
       setLayout(null);
@@ -1086,7 +1154,12 @@ export function BrowseScreen({
 
   const handleSelectScreen = useCallback(
     (screenId: string) => {
-      if (screenId !== 'playlists' && screenId !== 'search' && screenId !== 'settings') {
+      if (
+        screenId !== 'playlists' &&
+        screenId !== 'favorites' &&
+        screenId !== 'search' &&
+        screenId !== 'settings'
+      ) {
         const info = getLibraryInfoRef.current(screenId);
         if (info && info.isPrivate && !info.isUnlocked) {
           setActiveTab(screenId);
@@ -1145,6 +1218,8 @@ export function BrowseScreen({
           (isValidContentNode(currentFocused, currentLayout, currentTab) ||
             (currentTab === 'search' &&
               (currentFocused === null || isSearchContentNodeId(currentFocused))) ||
+            (currentTab === 'favorites' &&
+              (currentFocused === null || isFavoritesContentNodeId(currentFocused))) ||
             (currentTab === 'settings' &&
               (currentFocused === null || isSettingsContentNodeId(currentFocused))))
         ) {
@@ -1183,6 +1258,7 @@ export function BrowseScreen({
           onSidebar &&
           (currentLayout ||
             currentTab === 'playlists' ||
+            currentTab === 'favorites' ||
             currentTab === 'search' ||
             currentTab === 'settings' ||
             currentLayoutError)
@@ -1195,6 +1271,8 @@ export function BrowseScreen({
             ? lastId
             : currentTab === 'playlists'
             ? getFirstPlaylistsFocusableId()
+            : currentTab === 'favorites'
+            ? getFirstFavoritesFocusableId()
             : currentTab === 'search'
             ? getFirstSearchFocusableId()
             : currentTab === 'settings'
@@ -1241,7 +1319,11 @@ export function BrowseScreen({
     }
 
     return (screens.length > 0 ? screens : defaultScreens).filter(
-      (s) => s.id !== 'playlists' && s.id !== 'search' && s.id !== 'settings'
+      (s) =>
+        s.id !== 'playlists' &&
+        s.id !== 'favorites' &&
+        s.id !== 'search' &&
+        s.id !== 'settings'
     );
   }, [librariesList, screens]);
 
@@ -1278,6 +1360,7 @@ export function BrowseScreen({
   const targetLibId =
     activeTab !== 'home' &&
     activeTab !== 'playlists' &&
+    activeTab !== 'favorites' &&
     activeTab !== 'search' &&
     activeTab !== 'settings'
       ? currentLibInfo?.lib.id || activeTab
@@ -1302,6 +1385,10 @@ export function BrowseScreen({
 
   const handleNavigateToSearchSidebar = useCallback(() => {
     setFocusedId('nav-screen-search');
+  }, [setFocusedId]);
+
+  const handleNavigateToFavoritesSidebar = useCallback(() => {
+    setFocusedId('nav-screen-favorites');
   }, [setFocusedId]);
 
   const handleNavigateToSettingsSidebar = useCallback(() => {
@@ -1360,11 +1447,14 @@ export function BrowseScreen({
         currentUsername={currentUsername}
         currentUserRole={currentUserRole}
         playlistsRefreshToken={(playlistRefreshKey ?? 0) + internalPlaylistRefresh}
+        favoritesRefreshKey={favoritesRefreshKey}
         searchRefreshKey={refreshKey}
         searchInitialFocusId={activeTab === 'search' ? searchInitialFocusId : null}
         hasSwitchServer={Boolean(onSwitchServer)}
         onOpenPlaylist={handleOpenPlaylist}
+        onPlayQueue={onPlayQueue}
         onNavigateToSearchSidebar={handleNavigateToSearchSidebar}
+        onNavigateToFavoritesSidebar={handleNavigateToFavoritesSidebar}
         onNavigateToSettingsSidebar={handleNavigateToSettingsSidebar}
         onSearchInitialFocusConsumed={handleConsumeSearchInitialFocus}
         onLockedLibrary={onLockedLibrary}

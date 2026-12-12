@@ -519,6 +519,7 @@ export function CatalogGridWidget({
               subtitle={subtitle}
               imageUrl={imgUrl}
               badge={item.badge}
+              isFavorite={Boolean(item.is_favorite)}
               progressPercent={progressPercent}
               onSelect={() => onSelectItem(item.id)}
               autoFocus={autoFocusFirstItem && idx === 0}

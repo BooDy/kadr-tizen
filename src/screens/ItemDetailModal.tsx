@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { ApiClient } from '../api/client';
 import { MediaItemDetail } from '../api/items';
+import { toggleFavorite } from '../api/favorites';
 import { EpisodeCard } from '../types/kadr';
 import { useFocusStore, useIsFocused } from '../navigation/FocusContext';
 import { isTextInputElement, useFocusable } from '../navigation/useFocusable';
@@ -24,6 +25,7 @@ import {
   CheckCircle2,
   PlayCircle,
   ListPlus,
+  Heart,
 } from 'lucide-react';
 import { PlaylistItem } from './PlayerScreen';
 import {
@@ -104,6 +106,7 @@ export interface ItemDetailModalProps {
   onAddToPlaylist?: (target: AddToPlaylistTarget) => void;
   onPlaylistChanged?: () => void;
   onWatchStateChange?: (itemIds: Array<number | string>, watched: boolean) => Promise<void> | void;
+  onFavoriteChange?: (itemId: number | string, isFavorite: boolean) => void;
   onLockedLibrary?: (libraryId: string) => void;
 }
 
@@ -655,6 +658,7 @@ export function ItemDetailModal({
   onAddToPlaylist,
   onPlaylistChanged,
   onWatchStateChange,
+  onFavoriteChange,
   onLockedLibrary,
 }: ItemDetailModalProps) {
   const onViewStateChangeRef = useRef(onViewStateChange);
@@ -1605,6 +1609,67 @@ export function ItemDetailModal({
 
   const canAddToPlaylist =
     resolvedId !== undefined && resolvedId !== null && String(resolvedId) !== '';
+  const isItemFavorited = Boolean(
+    effectiveItem?.is_favorite ?? effectiveItem?.card?.is_favorite
+  );
+  const favoriteBusyRef = useRef<boolean>(false);
+
+  const handleToggleFavorite = useCallback(() => {
+    if (!canAddToPlaylist || !effectiveItem || favoriteBusyRef.current) return;
+    const targetId = resolvedId!;
+    const targetItemKey = String(effectiveItem.id ?? effectiveItem.card?.id ?? '');
+    const prevFavorite = Boolean(
+      effectiveItem.is_favorite ?? effectiveItem.card?.is_favorite
+    );
+    const nextFavorite = !prevFavorite;
+    const applyFavorite = (
+      itemVal: MediaItemDetail,
+      fav: boolean
+    ): MediaItemDetail => ({
+      ...itemVal,
+      is_favorite: fav,
+      ...(itemVal.card
+        ? { card: { ...itemVal.card, is_favorite: fav } }
+        : {}),
+    });
+
+    favoriteBusyRef.current = true;
+    focusTargetById('detail-favorite-btn');
+    setLocalItem((prev) => applyFavorite(prev ?? effectiveItem, nextFavorite));
+    onFavoriteChange?.(targetId, nextFavorite);
+
+    toggleFavorite(fallbackClient, targetId, nextFavorite)
+      .catch((err) => {
+        console.warn('[ItemDetailModal] Failed to update favorite state:', err);
+        if (!isMountedRef.current) return;
+        setLocalItem((prev) => {
+          const prevKey = String(prev?.id ?? prev?.card?.id ?? '');
+          if (prevKey !== targetItemKey) return prev;
+          return applyFavorite(prev ?? effectiveItem, prevFavorite);
+        });
+        onFavoriteChange?.(targetId, prevFavorite);
+        const errMsg = err instanceof Error ? err.message : String(err ?? '');
+        const is403 =
+          (err as { status?: number })?.status === 403 ||
+          errMsg.includes('403') ||
+          errMsg.includes('LIBRARY_LOCKED');
+        if (is403 && resolvedLibraryId) {
+          onLockedLibrary?.(resolvedLibraryId);
+        }
+      })
+      .finally(() => {
+        favoriteBusyRef.current = false;
+      });
+  }, [
+    canAddToPlaylist,
+    effectiveItem,
+    resolvedId,
+    fallbackClient,
+    focusTargetById,
+    onFavoriteChange,
+    resolvedLibraryId,
+    onLockedLibrary,
+  ]);
 
   const handleOpenAddToPlaylist = useCallback(() => {
     if (!canAddToPlaylist) return;
@@ -1793,6 +1858,7 @@ export function ItemDetailModal({
   const watchToggleOrder = hasWatchToggleBtn ? nextActionOrder++ : undefined;
   const clearProgressOrder = hasClearProgressBtn ? nextActionOrder++ : undefined;
   const browseFolderOrder = hasBrowseFolderBtn ? nextActionOrder++ : undefined;
+  const favoriteOrder = canAddToPlaylist ? nextActionOrder++ : undefined;
   const addPlaylistOrder = canAddToPlaylist ? nextActionOrder++ : undefined;
   const closeActionOrder = nextActionOrder++;
 
@@ -2092,6 +2158,24 @@ export function ItemDetailModal({
                     }
                     label="Browse Folder"
                     onActivate={handleBrowseFolderClick}
+                    onFocusAction={handleModalFocusChange}
+                  />
+                )}
+
+                {canAddToPlaylist && (
+                  <SecondaryDetailActionButton
+                    id="detail-favorite-btn"
+                    order={favoriteOrder}
+                    icon={
+                      <Heart
+                        className={`w-5 h-5 mr-2.5 shrink-0 ${
+                          isItemFavorited ? 'text-[#fb7185] fill-current' : 'text-[#ffb871]'
+                        }`}
+                        style={{ marginRight: '10px' }}
+                      />
+                    }
+                    label={isItemFavorited ? 'Favorited' : 'Favorite'}
+                    onActivate={handleToggleFavorite}
                     onFocusAction={handleModalFocusChange}
                   />
                 )}

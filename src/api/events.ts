@@ -7,6 +7,13 @@ export interface PlaylistUpdatedPayload {
   timestamp: number;
 }
 
+export interface FavoriteUpdatedPayload {
+  user_id: string;
+  item_id: number;
+  is_favorite: boolean;
+  timestamp: number;
+}
+
 export function subscribeEvents(
   serverUrl: string,
   token: string | null,
@@ -17,7 +24,13 @@ export function subscribeEvents(
   const url = `${cleanUrl}/api/v1/events${token ? `?token=${encodeURIComponent(token)}` : ''}`;
   const es = new EventSource(url);
 
-  const eventNames = ['layout:changed', 'session:synced', 'library:updated', 'playlist:updated'];
+  const eventNames = [
+    'layout:changed',
+    'session:synced',
+    'library:updated',
+    'playlist:updated',
+    'favorite:updated',
+  ];
   const listeners: Array<{ name: string; handler: (ev: MessageEvent) => void }> = [];
 
   for (const name of eventNames) {

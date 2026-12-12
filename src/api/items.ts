@@ -45,12 +45,15 @@ export function normalizeMediaItemDetail(
     safeData.poster_is_placeholder ?? card.poster_is_placeholder
   );
   result.poster_is_placeholder = isPlaceholderPoster;
+  const isFavorite = Boolean(safeData.is_favorite ?? card.is_favorite);
+  result.is_favorite = isFavorite;
   if (safeData.card && typeof safeData.card === 'object') {
     result.card = {
       ...safeData.card,
       poster_is_placeholder: Boolean(
         safeData.card.poster_is_placeholder ?? safeData.poster_is_placeholder
       ),
+      is_favorite: isFavorite,
     };
   }
   if (resolvedBackdropUrl !== undefined) result.backdrop_url = resolvedBackdropUrl;

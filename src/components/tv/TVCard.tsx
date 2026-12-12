@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { Heart } from 'lucide-react';
 import { useFocusable } from '../../navigation/useFocusable';
 
 export interface TVCardProps {
@@ -8,6 +9,7 @@ export interface TVCardProps {
   subtitle?: string;
   imageUrl?: string;
   badge?: string;
+  isFavorite?: boolean;
   progressPercent?: number;
   onSelect?: () => void;
   autoFocus?: boolean;
@@ -23,6 +25,7 @@ export const TVCard = memo(function TVCard({
   subtitle,
   imageUrl,
   badge,
+  isFavorite,
   progressPercent,
   onSelect,
   autoFocus,
@@ -65,6 +68,15 @@ export const TVCard = memo(function TVCard({
           <div className="w-full h-full flex items-center justify-center text-4xl font-bold text-[#5C3C3C]">
             {title.slice(0, 1)}
           </div>
+        )}
+        {isFavorite && (
+          <span
+            data-testid="card-favorite-badge"
+            aria-label="Favorited"
+            className="absolute top-2 left-2 w-7 h-7 rounded-full bg-black/75 border border-[rgba(251,113,133,0.35)] text-[#fb7185] flex items-center justify-center"
+          >
+            <Heart className="w-4 h-4 fill-current" />
+          </span>
         )}
         {badge && (
           <span className="absolute top-2 right-2 bg-[#D43F15] text-white text-xs font-bold px-2 py-1 rounded">

@@ -363,6 +363,11 @@ describe('ItemDetailModal', () => {
     act(() => {
       fireEvent.keyDown(window, { key: 'ArrowRight' });
     });
+    expect(screen.getByTestId('focused-id').textContent).toBe('detail-favorite-btn');
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+    });
     expect(screen.getByTestId('focused-id').textContent).toBe('detail-add-playlist-btn');
 
     act(() => {
@@ -387,7 +392,11 @@ describe('ItemDetailModal', () => {
       const result = await fetchMediaItem(client, 'movie-1');
 
       expect(fetchSpy).toHaveBeenCalledWith('/api/v1/items/movie-1');
-      expect(result).toEqual({ ...mockMovieWithResume, poster_is_placeholder: false });
+      expect(result).toEqual({
+        ...mockMovieWithResume,
+        poster_is_placeholder: false,
+        is_favorite: false,
+      });
     });
 
     it('supports numeric item ID', async () => {

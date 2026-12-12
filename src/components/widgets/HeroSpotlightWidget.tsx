@@ -1,6 +1,6 @@
 import { HeroBannerWidgetNode } from '../../types/ast';
 import { TVButton } from '../tv/TVButton';
-import { Play, Info, Star } from 'lucide-react';
+import { Play, Info, Star, Heart } from 'lucide-react';
 
 export interface HeroSpotlightProps {
   widget: HeroBannerWidgetNode;
@@ -54,6 +54,14 @@ export function HeroSpotlightWidget({ widget, serverUrl, onPlay, onDetails }: He
             {item.rating && (
               <span className="flex items-center text-[#FFB800] text-sm font-semibold bg-[#2A0A0A]/80 px-2 py-0.5 rounded border border-[rgba(245,229,229,0.08)] mr-3 last:mr-0">
                 <Star className="w-3.5 h-3.5 fill-current mr-1" /> {item.rating.toFixed(1)}
+              </span>
+            )}
+            {item.is_favorite && (
+              <span
+                data-testid="hero-favorite-badge"
+                className="flex items-center text-[#fb7185] text-xs font-bold bg-[#2A0A0A]/85 px-2.5 py-1 rounded border border-[#fb7185]/35 mr-3 last:mr-0"
+              >
+                <Heart className="w-3.5 h-3.5 fill-current mr-1.5" /> Favorited
               </span>
             )}
             {item.release_year && (

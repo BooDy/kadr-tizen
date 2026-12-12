@@ -4,7 +4,11 @@ import { ApiClient } from './api/client';
 import { listProfiles, authenticatePin } from './api/auth';
 import { fetchMediaItem, MediaItemDetail } from './api/items';
 import { unlockLibrary } from './api/libraries';
-import { subscribeEvents, PlaylistUpdatedPayload } from './api/events';
+import {
+  subscribeEvents,
+  PlaylistUpdatedPayload,
+  FavoriteUpdatedPayload,
+} from './api/events';
 import { ProfileCard, FolderImage, UserRole } from './types/kadr';
 import { ServerConnectScreen } from './screens/ServerConnectScreen';
 import { ProfileSelectScreen } from './screens/ProfileSelectScreen';
@@ -79,6 +83,7 @@ export default function App() {
   const [screenRefreshKey, setScreenRefreshKey] = useState<number>(0);
   const [folderRefreshKey, setFolderRefreshKey] = useState<number>(0);
   const [playlistRefreshKey, setPlaylistRefreshKey] = useState<number>(0);
+  const [favoritesRefreshKey, setFavoritesRefreshKey] = useState<number>(0);
   const [activeBrowseTab, setActiveBrowseTab] = useState<string>('home');
   const [lastBrowseFocusId, setLastBrowseFocusId] = useState<string | null>(null);
   const [itemDetailViewState, setItemDetailViewState] = useState<{
@@ -208,12 +213,41 @@ export default function App() {
         }
         setPlaylistRefreshKey((k) => k + 1);
         setScreenRefreshKey((k) => k + 1);
+      } else if (type === 'favorite:updated') {
+        const raw = payload as Record<string, unknown> | null;
+        const inner = (
+          raw && typeof raw.payload === 'object' && raw.payload !== null ? raw.payload : raw
+        ) as Partial<FavoriteUpdatedPayload> | null;
+        if (inner?.user_id && currentUserId && inner.user_id !== currentUserId) {
+          return;
+        }
+        if (inner?.item_id !== undefined && typeof inner.is_favorite === 'boolean') {
+          const targetId = String(inner.item_id);
+          const nextFav = inner.is_favorite;
+          const patchItem = (item: MediaItemDetail): MediaItemDetail => ({
+            ...item,
+            is_favorite: nextFav,
+            ...(item.card ? { card: { ...item.card, is_favorite: nextFav } } : {}),
+          });
+          setActiveItem((prev) => {
+            if (!prev) return prev;
+            const prevId = String(prev.id ?? prev.card?.id ?? '');
+            return prevId === targetId ? patchItem(prev) : prev;
+          });
+          setSuspendedItemDetail((prev) => {
+            if (!prev) return prev;
+            const suspId = String(prev.item.id ?? prev.item.card?.id ?? '');
+            return suspId === targetId ? { ...prev, item: patchItem(prev.item) } : prev;
+          });
+        }
+        setFavoritesRefreshKey((k) => k + 1);
+        setScreenRefreshKey((k) => k + 1);
       }
     });
     return () => {
       unsubscribe();
     };
-  }, [serverUrl, token]);
+  }, [serverUrl, token, currentUserId]);
 
   const handleServerSelected = async (url: string, name: string) => {
     unauthorizedRedirectRef.current = false;
@@ -663,6 +697,8 @@ export default function App() {
               onSwitchServer={handleSwitchServer}
               refreshKey={screenRefreshKey}
               playlistRefreshKey={playlistRefreshKey}
+              favoritesRefreshKey={favoritesRefreshKey}
+              onPlayQueue={handlePlayPlaylistQueue}
             />
             {folderBrowserState && (
               <FolderBrowserModal
@@ -805,6 +841,26 @@ export default function App() {
                 setPlaylistRefreshKey((k) => k + 1);
               }}
               onWatchStateChange={handleWatchStateChange}
+              onFavoriteChange={(changedItemId, isFavorite) => {
+                const targetId = String(changedItemId);
+                const patchItem = (item: MediaItemDetail): MediaItemDetail => ({
+                  ...item,
+                  is_favorite: isFavorite,
+                  ...(item.card ? { card: { ...item.card, is_favorite: isFavorite } } : {}),
+                });
+                setActiveItem((prev) => {
+                  if (!prev) return prev;
+                  const prevId = String(prev.id ?? prev.card?.id ?? '');
+                  return prevId === targetId ? patchItem(prev) : prev;
+                });
+                setSuspendedItemDetail((prev) => {
+                  if (!prev) return prev;
+                  const suspId = String(prev.item.id ?? prev.item.card?.id ?? '');
+                  return suspId === targetId ? { ...prev, item: patchItem(prev.item) } : prev;
+                });
+                setFavoritesRefreshKey((k) => k + 1);
+                setScreenRefreshKey((k) => k + 1);
+              }}
               onLockedLibrary={(libraryId) => {
                 if (libraryId) {
                   client.removeLibraryUnlockToken(libraryId);

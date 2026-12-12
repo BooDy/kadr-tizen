@@ -71,6 +71,7 @@ export interface MediaItemDetail {
   poster_is_placeholder?: boolean;
   backdrop_url?: string;
   release_year?: number;
+  is_favorite?: boolean;
   technical?: {
     duration_seconds?: number;
     resolution?: string;
