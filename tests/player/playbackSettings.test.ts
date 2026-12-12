@@ -25,8 +25,8 @@ describe('APP_VERSION & playbackSettings', () => {
     localStorage.clear();
   });
 
-  it('exports APP_VERSION equal to 1.0.0', () => {
-    expect(APP_VERSION).toBe('1.0.0');
+  it('exports APP_VERSION equal to 1.1.0', () => {
+    expect(APP_VERSION).toBe('1.1.0');
   });
 
   it('exposes default playback settings and option lists for quality and player engine', () => {

@@ -451,7 +451,7 @@ describe('SettingsView', () => {
 
     fireEvent.click(screen.getByTestId('settings-cat-diagnostics'));
 
-    expect(screen.getByText('v1.0.0')).toBeInTheDocument();
+    expect(screen.getByText('v1.1.0')).toBeInTheDocument();
     expect(screen.getByText('UA55TU7000UXEG')).toBeInTheDocument();
     expect(screen.getByText(/Tizen 5\.5/)).toBeInTheDocument();
     expect(screen.getByText('Hardware Ready')).toBeInTheDocument();

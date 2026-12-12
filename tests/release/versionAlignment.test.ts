@@ -17,13 +17,13 @@ function collectFiles(dir: string): string[] {
   return files;
 }
 
-describe('v1.0.0 release alignment & CI guardrails', () => {
-  it('aligns APP_VERSION, package.json version, and config.xml widget version to 1.0.0', () => {
-    expect(APP_VERSION).toBe('1.0.0');
+describe('v1.1.0 release alignment & CI guardrails', () => {
+  it('aligns APP_VERSION, package.json version, and config.xml widget version to 1.1.0', () => {
+    expect(APP_VERSION).toBe('1.1.0');
 
     const pkgRaw = fs.readFileSync(path.resolve('package.json'), 'utf8');
     const pkg = JSON.parse(pkgRaw) as { version: string; scripts?: Record<string, string> };
-    expect(pkg.version).toBe('1.0.0');
+    expect(pkg.version).toBe('1.1.0');
     expect(pkg.scripts?.build).toContain('tsconfig.json');
     expect(pkg.scripts?.build).toContain('tsconfig.node.json');
 
@@ -32,12 +32,12 @@ describe('v1.0.0 release alignment & CI guardrails', () => {
       version: string;
       packages?: Record<string, { version?: string }>;
     };
-    expect(lock.version).toBe('1.0.0');
-    expect(lock.packages?.['']?.version).toBe('1.0.0');
+    expect(lock.version).toBe('1.1.0');
+    expect(lock.packages?.['']?.version).toBe('1.1.0');
 
     const configXml = fs.readFileSync(path.resolve('config.xml'), 'utf8');
     const versionMatch = configXml.match(/<widget\b[^>]*\bversion="([^"]+)"/);
-    expect(versionMatch?.[1]).toBe('1.0.0');
+    expect(versionMatch?.[1]).toBe('1.1.0');
 
     const gitignore = fs.readFileSync(path.resolve('.gitignore'), 'utf8');
     expect(gitignore.split(/\r?\n/)).toContain('*.sha256');

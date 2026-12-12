@@ -6,7 +6,7 @@
 
   **Native 10-foot Smart TV client for the [Kadr (كادر)](https://github.com/BooDy/kadr) self-hosted media server**
 
-  ![Version](https://img.shields.io/badge/version-v1.0.0-blue.svg)
+  [![Version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](CHANGELOG.md)
   ![Platform](https://img.shields.io/badge/Platform-Samsung%20Tizen%20TV%205.0%2B-1428A0.svg)
   ![Engine](https://img.shields.io/badge/Target-Chromium%2069%2B%20%7C%20AVPlay-emerald.svg)
   ![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react)
@@ -40,9 +40,9 @@
 
 ## Key Features
 
-- **Hybrid Hardware `AVPlay` + HTML5/`hls.js` Playback Engine**:
+- **Hybrid Hardware `AVPlay` + HTML5/`hls.js` Playback Engine with Automatic Fallback**:
   - Uses Samsung's native `webapis.avplay` hardware decoder on real TVs for Direct Play (`HTTP 206` byte-range) and automatic server-side HLS transcoding fallback (`MKV`, `MP4`, `HEVC`, `DTS`/`TrueHD` $\to$ `AAC`, or capped `1080p`/`720p`/`480p` bitrates).
-  - Transparently switches to `Html5PlayerDriver` + `hls.js` on desktop browsers and for pitch-preserved audiobook/music playback (`0.75x–2.0x`).
+  - Automatically cascades across every available playback method (`AVPlay HLS` $\to$ `AVPlay Direct` $\to$ `HTML5 HLS` $\to$ `HTML5 Direct`) on playback failures or buffering timeouts before showing an error dialog, and transparently uses `Html5PlayerDriver` + `hls.js` on desktop browsers and for pitch-preserved audiobook/music playback (`0.75x–2.0x`).
 - **Cinema Video OSD, Trickplay & Up-Next Queue**:
   - Storyboard sprite-sheet seek previews, chapter/scrubber D-pad seeking, auto-resume & 10-second scrobble heartbeats, and configurable Up-Next episode auto-advance.
 - **Multi-Audio Track & Subtitle Engine**:
@@ -50,7 +50,8 @@
   - Custom TV-safe WebVTT cue renderer supporting embedded MKV/MP4 subtitles, `.srt`/`.vtt` sidecars, live OpenSubtitles search & download, sync offset adjustment, and customizable font size/background opacity.
 - **Dedicated Music & Audiobook Stage**:
   - Split cover-art stage + live Up-Next queue column, `Play All` album folder queueing, `Repeat Off / All / One`, pitch-preserved `0.75x–2.0x` audiobook speed memory, and a **60-second Ambient Auto-Dim** mode (`~25%` stage brightness over `#080202`) for OLED/LED panel protection while keeping audio alive.
-- **Global Search, Declarative Layouts & Private Libraries**:
+- **Favorites / Watchlist, Global Search, Declarative Layouts & Private Libraries**:
+  - Per-user **Favorites** sidebar tab with media-type filters, sorting, `Load More` pagination, `Play All` / `Shuffle` queue playback, optimistic Favorite toggles in item details, heart badges on cards/spotlights, and live `favorite:updated` SSE sync.
   - Split TV Search screen combining a `6×6` D-pad alphanumeric grid with Samsung's native Tizen IME `<input>` bar and media-type filters (`All`, `Movies`, `Series`, `Episodes`, `Music`).
   - Renders Kadr's Declarative Widget AST (`HeroSpotlight`, `CardCarousel`, `CatalogGrid`), ordered `Playlists`, hierarchical `Folder Browser`, photo slideshows, and 4-digit PIN-locked private libraries.
 - **Virtualized 60fps Navigation for Huge Libraries**:
@@ -283,7 +284,7 @@ npm run deploy:tv -- <TV_LAN_IP>
 
 ### Automated GitHub Releases & Optional CI Signing
 
-Pushing any `v*` tag (e.g. `git tag -a v1.0.0 -m "v1.0.0" && git push origin --follow-tags`) triggers [`.github/workflows/ci-and-release.yml`](.github/workflows/ci-and-release.yml):
+Pushing any `v*` tag (e.g. `git tag -a v1.1.0 -m "v1.1.0" && git push origin --follow-tags`) triggers [`.github/workflows/ci-and-release.yml`](.github/workflows/ci-and-release.yml):
 1. Runs the zero-`gap-*` check, dual `tsconfig` check, full Vitest suite, and `chrome69` production build.
 2. Packages `kadr.wgt` + `kadr.wgt.sha256` (signed automatically if optional repository secrets `TIZEN_AUTHOR_CERT_BASE64`, `TIZEN_AUTHOR_PASSWORD`, `TIZEN_DISTRIBUTOR_CERT_BASE64`, and `TIZEN_DISTRIBUTOR_PASSWORD` are configured; otherwise builds a clean unsigned `.wgt` archive ready for per-TV DUID re-signing).
 3. Verifies `sha256sum -c kadr.wgt.sha256` in an isolated release job and publishes a GitHub Release with `kadr.wgt` and `kadr.wgt.sha256` attached.
