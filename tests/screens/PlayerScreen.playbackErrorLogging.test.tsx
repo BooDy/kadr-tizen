@@ -324,6 +324,21 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
       mockDriver.timeUpdateCallback?.(45000, 3600000);
     });
 
+    // Exhaust all 4 playback methods (avplay:hls -> avplay:direct -> html5:hls -> html5:direct);
+    // the terminal failure dispatches midstream DRIVER_ERROR (deduplicated on repeat)
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        mockDriver.errorCallback?.('AVPlay decode failure');
+      });
+      await waitFor(() => {
+        expect(mockDriver.init).toHaveBeenCalledTimes(1);
+      });
+    }
+
+    act(() => {
+      mockDriver.timeUpdateCallback?.(45000, 3600000);
+    });
+
     act(() => {
       mockDriver.errorCallback?.('AVPlay decode failure');
       mockDriver.errorCallback?.('AVPlay decode failure');
@@ -338,16 +353,15 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
         severity: 'error',
         error_code: 'DRIVER_ERROR',
         stage: 'midstream',
-        delivery_mode: 'hls',
+        delivery_mode: 'direct',
         position_seconds: 45,
         media_item_id: 101,
         session_id: 'sess-tv-42',
-        hls_session_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
         message: 'AVPlay decode failure',
       });
     });
 
-    // Clicking manual Retry resets deduplication keys so a subsequent failure is reported
+    // Clicking manual Retry resets deduplication keys so a subsequent terminal failure is reported
     const driverCallsBeforeRetry = vi.mocked(createPlayerDriver).mock.calls.length;
     const retryBtn = await screen.findByRole('button', { name: /retry playback/i });
     fireEvent.click(retryBtn);
@@ -358,6 +372,15 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
       );
       expect(mockDriver.init).toHaveBeenCalledTimes(1);
     });
+
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        mockDriver.errorCallback?.('AVPlay decode failure');
+      });
+      await waitFor(() => {
+        expect(mockDriver.init).toHaveBeenCalledTimes(1);
+      });
+    }
 
     act(() => {
       mockDriver.timeUpdateCallback?.(46000, 3600000);
@@ -405,7 +428,8 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
     });
 
     // Session auto-resume populated hlsSeekOffsetMsRef.current = 600000; once onTimeUpdate
-    // fires (hasPlayedCurrentStream = true), a later driver.onError must report 'midstream'.
+    // fires (hasPlayedCurrentStream = true), a later driver.onError must report 'midstream'
+    // (as a warning on fallback, and as DRIVER_ERROR once all fallback methods are exhausted).
     act(() => {
       mockDriver.timeUpdateCallback?.(25000, 3000000);
     });
@@ -415,20 +439,19 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
     });
 
     await waitFor(() => {
-      const driverErrors = getReportedErrors(fetchSpy).filter(
-        (r) => r.body.error_code === 'DRIVER_ERROR'
+      const fallbackWarnings = getReportedErrors(fetchSpy).filter(
+        (r) => r.body.error_code === 'HLS_TO_DIRECT_FALLBACK'
       );
-      expect(driverErrors).toHaveLength(1);
-      expect(driverErrors[0].body).toMatchObject({
-        severity: 'error',
-        error_code: 'DRIVER_ERROR',
+      expect(fallbackWarnings).toHaveLength(1);
+      expect(fallbackWarnings[0].body).toMatchObject({
+        severity: 'warning',
+        error_code: 'HLS_TO_DIRECT_FALLBACK',
         stage: 'midstream',
         delivery_mode: 'hls',
         position_seconds: 625,
         media_item_id: 101,
-        message: 'AVPlay midstream network stall',
       });
-      expect(driverErrors[0].body.target_seconds).toBeUndefined();
+      expect(fallbackWarnings[0].body.target_seconds).toBeUndefined();
     });
   });
 
@@ -506,7 +529,35 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
       } as unknown as Response;
     });
 
-    nextDriverInitImpl = () => Promise.reject(new Error('AVPlay open failed?token=secret-token-123'));
+    // Reject init on all 4 fallback methods so terminal DRIVER_INIT_FAILED is emitted
+    let remainingInitFails = 4;
+    const rejectingInit = () => Promise.reject(new Error('AVPlay open failed?token=secret-token-123'));
+    vi.mocked(createPlayerDriver).mockImplementation(() => {
+      const customInit = remainingInitFails > 0 ? (remainingInitFails--, rejectingInit) : async () => {};
+      mockDriver = {
+        name: 'Tizen AVPlay',
+        init: vi.fn().mockImplementation(customInit),
+        play: vi.fn(),
+        pause: vi.fn(),
+        seekTo: vi.fn(),
+        destroy: vi.fn(),
+        setSubtitleTrack: vi.fn(),
+        setMediaHints: vi.fn(),
+        onTimeUpdate: vi.fn((cb) => {
+          mockDriver.timeUpdateCallback = cb;
+        }),
+        onStateChange: vi.fn((cb) => {
+          mockDriver.stateChangeCallback = cb;
+        }),
+        onError: vi.fn((cb) => {
+          mockDriver.errorCallback = cb;
+        }),
+        onSeekFailure: vi.fn((cb) => {
+          mockDriver.seekFailureCallback = cb;
+        }),
+      };
+      return mockDriver;
+    });
 
     const { unmount } = render(
       <PlayerScreen
@@ -558,11 +609,14 @@ describe('Playback & Seek Error Reporting (PlayerScreen & playback API)', () => 
       />
     );
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      vi.advanceTimersByTime(10000);
-    });
+    // Advance through all 4 fallback methods (10s each) so terminal BUFFER_WATCHDOG_TIMEOUT fires
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        vi.advanceTimersByTime(10000);
+      });
+    }
 
     const watchdogErr = getReportedErrors(fetchSpy).find(
       (r) => r.body.media_item_id === 202 && r.body.error_code === 'BUFFER_WATCHDOG_TIMEOUT'

@@ -224,9 +224,16 @@ describe('PlayerScreen Playback Settings Integration', () => {
     expect(mockAvplay.open).not.toHaveBeenCalled();
     expect(playSpy).toHaveBeenCalled();
 
-    // Simulate an HTML5 video playback error and verify Retry Playback preserves forceHtml5 === true
+    // Simulate HTML5 HLS failure -> automatically falls back to HTML5 Direct;
+    // failing HTML5 Direct opens Playback Error, and Retry Playback preserves forceHtml5 === true
     act(() => {
       initialVideo?.dispatchEvent(new Event('error'));
+    });
+    await flushMicrotasks();
+    const directVideo = container.querySelector('video');
+    expect(directVideo).not.toBeNull();
+    act(() => {
+      directVideo?.dispatchEvent(new Event('error'));
     });
 
     expect(screen.getByText('Playback Error')).toBeInTheDocument();
@@ -265,20 +272,21 @@ describe('PlayerScreen Playback Settings Integration', () => {
     expect(mockAvplay.open).toHaveBeenCalledTimes(1);
     expect(container.querySelector('video')).toBeNull();
 
-    // Trigger AVPlay error and manually switch to HTML5 on error
+    // Fail AVPlay HLS -> auto-falls back to AVPlay Direct -> fail AVPlay Direct -> auto-switches to HTML5 Video
     act(() => {
       mockAvplay.emitError('PLAYER_ERROR_NOT_SUPPORTED');
     });
-    const switchHtml5Btn = screen.getByRole('button', { name: /try html5 video player/i });
-    await act(async () => {
-      fireEvent.click(switchHtml5Btn);
+    await flushMicrotasks();
+    expect(mockAvplay.open).toHaveBeenCalledTimes(2);
+    act(() => {
+      mockAvplay.emitError('PLAYER_ERROR_NOT_SUPPORTED');
     });
     await flushMicrotasks();
 
     expect(container.querySelector('video')).not.toBeNull();
-    expect(mockAvplay.open).toHaveBeenCalledTimes(1);
+    expect(mockAvplay.open).toHaveBeenCalledTimes(2);
 
-    // Advance to next item while preferredPlayerEngine is 'auto' -> resets manual forceHtml5 back to false
+    // Advance to next item while preferredPlayerEngine is 'auto' -> resets fallback forceHtml5 back to false
     rerender(
       <FocusProvider>
         <PlayerScreen
@@ -293,7 +301,7 @@ describe('PlayerScreen Playback Settings Integration', () => {
     );
     await flushMicrotasks();
 
-    expect(mockAvplay.open).toHaveBeenCalledTimes(2);
+    expect(mockAvplay.open).toHaveBeenCalledTimes(3);
     expect(container.querySelector('video')).toBeNull();
 
     // Now switch setting to 'html5' and advance to item 203 -> Html5PlayerDriver stays active across itemId transitions
@@ -312,7 +320,7 @@ describe('PlayerScreen Playback Settings Integration', () => {
     );
     await flushMicrotasks();
 
-    expect(mockAvplay.open).toHaveBeenCalledTimes(2);
+    expect(mockAvplay.open).toHaveBeenCalledTimes(3);
     expect(container.querySelector('video')).not.toBeNull();
 
     // And transitioning again to item 204 keeps Html5PlayerDriver active
@@ -330,7 +338,7 @@ describe('PlayerScreen Playback Settings Integration', () => {
     );
     await flushMicrotasks();
 
-    expect(mockAvplay.open).toHaveBeenCalledTimes(2);
+    expect(mockAvplay.open).toHaveBeenCalledTimes(3);
     expect(container.querySelector('video')).not.toBeNull();
   });
 

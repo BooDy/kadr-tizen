@@ -91,16 +91,18 @@ describe('PlayerScreen Error & HLS Button Scaling', () => {
       await Promise.resolve();
     });
 
-    // Trigger error from player driver (starts in HLS mode by default)
-    act(() => {
-      mockDriver.errorCallback?.('Hardware decoding error');
-    });
+    // Fail all 4 playback methods (avplay:hls -> avplay:direct -> html5:hls -> html5:direct)
+    // to reach the error screen (ends on html5:direct)
+    for (let i = 0; i < 4; i++) {
+      act(() => {
+        mockDriver.errorCallback?.('Hardware decoding error');
+      });
+    }
 
     expect(screen.getByText('Playback Error')).toBeInTheDocument();
 
     const retryBtn = screen.getByRole('button', { name: /retry playback/i });
-    const directBtn = screen.getByRole('button', { name: /try direct stream/i });
-    const html5Btn = screen.getByRole('button', { name: /try html5 video player/i });
+    const hlsBtn = screen.getByRole('button', { name: /play with transcoding/i });
     const exitBtn = screen.getByRole('button', { name: /exit to browse/i });
 
     expect(retryBtn.className).toContain('py-6');
@@ -109,33 +111,28 @@ describe('PlayerScreen Error & HLS Button Scaling', () => {
     expect(retryBtn.className).toContain('rounded-2xl');
     expect(retryBtn.parentElement?.className).toContain('space-y-6');
 
-    expect(directBtn.className).toContain('py-6');
-    expect(directBtn.className).toContain('px-10');
-    expect(directBtn.className).toContain('text-2xl');
-    expect(directBtn.className).toContain('rounded-2xl');
-
-    expect(html5Btn.className).toContain('py-6');
-    expect(html5Btn.className).toContain('px-10');
-    expect(html5Btn.className).toContain('text-2xl');
-    expect(html5Btn.className).toContain('rounded-2xl');
+    expect(hlsBtn.className).toContain('py-6');
+    expect(hlsBtn.className).toContain('px-10');
+    expect(hlsBtn.className).toContain('text-2xl');
+    expect(hlsBtn.className).toContain('rounded-2xl');
 
     expect(exitBtn.className).toContain('py-6');
     expect(exitBtn.className).toContain('px-10');
     expect(exitBtn.className).toContain('text-2xl');
     expect(exitBtn.className).toContain('rounded-2xl');
 
-    // Switch to Direct Stream and verify symmetric "Play with Transcoding (HLS)" button scaling
+    // Switch to HLS and verify symmetric "Try Direct Stream" button scaling when HLS fails
     act(() => {
-      directBtn.click();
+      hlsBtn.click();
     });
     act(() => {
-      mockDriver.errorCallback?.('Direct stream error');
+      mockDriver.errorCallback?.('HLS stream error');
     });
 
-    const hlsBtn = screen.getByRole('button', { name: /play with transcoding/i });
-    expect(hlsBtn.className).toContain('py-6');
-    expect(hlsBtn.className).toContain('px-10');
-    expect(hlsBtn.className).toContain('text-2xl');
-    expect(hlsBtn.className).toContain('rounded-2xl');
+    const directBtn = screen.getByRole('button', { name: /try direct stream/i });
+    expect(directBtn.className).toContain('py-6');
+    expect(directBtn.className).toContain('px-10');
+    expect(directBtn.className).toContain('text-2xl');
+    expect(directBtn.className).toContain('rounded-2xl');
   });
 });

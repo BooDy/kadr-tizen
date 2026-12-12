@@ -464,29 +464,29 @@ describe('PlayerScreen Pre-Flight Stream Check', () => {
       );
     });
 
-    // Even if Direct Stream later fails or seek fails, it must NOT bounce back to broken HLS
+    // Even if AVPlay Direct Stream fails (or seek fails), it must NOT bounce back to broken HLS;
+    // it tries HTML5 Direct Stream next, and if that also fails it shows Playback Error.
     act(() => {
       mockDriver.seekFailureCallback?.(30000);
       mockDriver.errorCallback?.('PLAYER_ERROR_INVALID_OPERATION');
     });
 
-    expect(hlsHits).toBe(1);
-    expect(directHits).toBe(1);
-    expect(screen.getByText('Playback Error')).toBeInTheDocument();
-    unmount();
+    await waitFor(() => {
+      expect(directHits).toBe(2);
+    });
+    act(() => {
+      mockDriver.errorCallback?.('HTML5_DIRECT_FAILED');
+    });
 
-    // Unplayable DTS audio on HTTP 500 surfaces clean single-prefix "Transcoding failed: ..." error
-    render(
-      <PlayerScreen
-        serverUrl="http://127.0.0.1:8492"
-        token="test-token"
-        itemId={999}
-        title="DTS Movie"
-        technical={{ video_codec: 'hevc', audio_codec: 'dts', container: 'mkv' }}
-        apiClient={apiClient}
-        onExit={vi.fn()}
-      />
-    );
+    expect(hlsHits).toBe(1);
+    expect(directHits).toBe(2);
+    expect(screen.getByText('Playback Error')).toBeInTheDocument();
+
+    // Manually requesting HLS after all methods failed surfaces clean single-prefix "Transcoding failed: ..." error
+    const hlsRetryBtn = screen.getByRole('button', { name: /play with transcoding/i });
+    act(() => {
+      hlsRetryBtn.click();
+    });
 
     await waitFor(() => {
       expect(
@@ -494,6 +494,7 @@ describe('PlayerScreen Pre-Flight Stream Check', () => {
       ).toBeInTheDocument();
     });
     expect(screen.queryByText(/Transcoding failed:\s*Transcoding failed:/i)).not.toBeInTheDocument();
+    unmount();
   });
 
   it('automatically falls back to Direct Stream once if master.m3u8 returns 200 OK but AVPlay errors before playback begins', async () => {

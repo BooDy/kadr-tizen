@@ -142,9 +142,12 @@ describe('PlayerScreen', () => {
       />
     );
 
-    act(() => {
-      mockDriver.errorCallback?.('Connection timed out');
-    });
+    // Exhaust all 4 playback methods (avplay:hls -> avplay:direct -> html5:hls -> html5:direct)
+    for (let i = 0; i < 4; i++) {
+      act(() => {
+        mockDriver.errorCallback?.('Connection timed out');
+      });
+    }
 
     expect(getAllByText(/error/i).length).toBeGreaterThan(0);
     expect(getByText('Playback Error')).toBeInTheDocument();
@@ -1242,32 +1245,27 @@ describe('PlayerScreen', () => {
         </FocusProvider>
       );
 
-      // Trigger error from player driver (starts in HLS mode by default)
-      act(() => {
-        mockDriver.errorCallback?.('Hardware decoding error');
-      });
+      // Exhaust all 4 playback methods to reach the error screen (ends on html5:direct)
+      for (let i = 0; i < 4; i++) {
+        act(() => {
+          mockDriver.errorCallback?.('Hardware decoding error');
+        });
+      }
 
       expect(screen.getByText('Playback Error')).toBeInTheDocument();
 
       const retryBtn = screen.getByRole('button', { name: /Retry Playback/i });
-      const directBtn = screen.getByRole('button', { name: /Try Direct Stream/i });
-      const html5Btn = screen.getByRole('button', { name: /Try HTML5 Video Player/i });
+      const hlsBtn = screen.getByRole('button', { name: /Play with Transcoding/i });
       const exitBtn = screen.getByRole('button', { name: /Exit to Browse/i });
 
       // Retry Playback is initially focused
       expect(retryBtn).toHaveClass('tv-focus-ring');
 
-      // Navigate Right -> Try Direct Stream
+      // Navigate Right -> Play with Transcoding (HLS)
       act(() => {
         fireEvent.keyDown(window, { keyCode: TVKeys.RIGHT, key: 'ArrowRight' });
       });
-      expect(directBtn).toHaveClass('tv-focus-ring');
-
-      // Navigate Right -> Try HTML5 Video Player
-      act(() => {
-        fireEvent.keyDown(window, { keyCode: TVKeys.RIGHT, key: 'ArrowRight' });
-      });
-      expect(html5Btn).toHaveClass('tv-focus-ring');
+      expect(hlsBtn).toHaveClass('tv-focus-ring');
 
       // Navigate Right -> Exit to Browse
       act(() => {
@@ -1275,11 +1273,11 @@ describe('PlayerScreen', () => {
       });
       expect(exitBtn).toHaveClass('tv-focus-ring');
 
-      // Navigate Left -> back to Try HTML5 Video Player
+      // Navigate Left -> back to Play with Transcoding (HLS)
       act(() => {
         fireEvent.keyDown(window, { keyCode: TVKeys.LEFT, key: 'ArrowLeft' });
       });
-      expect(html5Btn).toHaveClass('tv-focus-ring');
+      expect(hlsBtn).toHaveClass('tv-focus-ring');
 
       // Navigate Right -> Exit to Browse and press Enter
       act(() => {
@@ -1306,6 +1304,16 @@ describe('PlayerScreen', () => {
         </FocusProvider>
       );
 
+      // Exhaust all 4 methods to reach error screen, then manually trigger HLS and fail it
+      for (let i = 0; i < 4; i++) {
+        act(() => {
+          mockDriver.errorCallback?.('HLS transcode error');
+        });
+      }
+      const hlsBtn = screen.getByRole('button', { name: /Play with Transcoding/i });
+      act(() => {
+        hlsBtn.click();
+      });
       act(() => {
         mockDriver.errorCallback?.('HLS transcode error');
       });
@@ -1414,10 +1422,12 @@ describe('PlayerScreen', () => {
       expect(screen.getByTestId('player-buffering-spinner')).toBeInTheDocument();
       expect(screen.queryByText(/^buffering$/i)).not.toBeInTheDocument();
 
-      // On playback error -> spinner hides cleanly
-      act(() => {
-        mockDriver.errorCallback?.('Stream stalled');
-      });
+      // On terminal playback error (after all fallback methods fail) -> spinner hides cleanly
+      for (let i = 0; i < 4; i++) {
+        act(() => {
+          mockDriver.errorCallback?.('Stream stalled');
+        });
+      }
       expect(screen.queryByTestId('player-buffering-spinner')).not.toBeInTheDocument();
     });
   });
@@ -1748,9 +1758,12 @@ describe('PlayerScreen', () => {
         setHidden(false);
       });
       expect(screen.getByTestId('player-buffering-spinner')).toBeInTheDocument();
-      act(() => {
-        vi.advanceTimersByTime(10000);
-      });
+      // Advance through all 4 fallback methods (10s each) so terminal buffering timeout fires
+      for (let i = 0; i < 4; i++) {
+        act(() => {
+          vi.advanceTimersByTime(10000);
+        });
+      }
       expect(screen.getByText(/Buffering timeout after 10s/i)).toBeInTheDocument();
     });
 

@@ -773,7 +773,8 @@ describe('PlayerScreen Audio Mode, 60s Ambient Auto-Dim & Queue Completion', () 
     const initialVideo = container.querySelector('video') as HTMLVideoElement;
     expect(initialVideo).not.toBeNull();
 
-    // Direct Play fails with MEDIA_ERR_SRC_NOT_SUPPORTED before fetchMediaItem finishes
+    // Direct Play fails with MEDIA_ERR_SRC_NOT_SUPPORTED before fetchMediaItem finishes:
+    // automatic fallback switches straight to audio-only HLS without showing Playback Error
     Object.defineProperty(initialVideo, 'error', {
       value: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' },
       configurable: true,
@@ -781,9 +782,9 @@ describe('PlayerScreen Audio Mode, 60s Ambient Auto-Dim & Queue Completion', () 
     act(() => {
       initialVideo.dispatchEvent(new Event('error'));
     });
-    expect(screen.getByRole('dialog', { name: 'Playback Error' })).toBeInTheDocument();
+    await flushMicrotasks();
+    expect(screen.queryByRole('dialog', { name: 'Playback Error' })).not.toBeInTheDocument();
 
-    fetchSpy.mockClear();
     act(() => {
       resolveDetail({
         id: 601,
@@ -834,7 +835,8 @@ describe('PlayerScreen Audio Mode, 60s Ambient Auto-Dim & Queue Completion', () 
     await flushMicrotasks();
     const hlsAvListener = mockAvplay.setListener.mock.calls[0]?.[0];
     expect(hlsAvListener).toBeDefined();
-    // First HLS error auto-falls back to AVPlay Direct Stream; Direct Stream error opens Playback Error
+    // Exhaust all 4 video playback methods (avplay:hls -> avplay:direct -> html5:hls -> html5:direct)
+    // so Playback Error is open before fetchMediaItem resolves it as a FLAC audio track
     act(() => {
       hlsAvListener.onerror?.();
     });
@@ -844,6 +846,16 @@ describe('PlayerScreen Audio Mode, 60s Ambient Auto-Dim & Queue Completion', () 
     act(() => {
       directAvListener.onerror?.();
     });
+    await flushMicrotasks();
+    for (let i = 0; i < 2; i++) {
+      const vid = document.querySelector('video') as HTMLVideoElement | null;
+      if (vid) {
+        act(() => {
+          vid.dispatchEvent(new Event('error'));
+        });
+        await flushMicrotasks();
+      }
+    }
     expect(screen.getByRole('dialog', { name: 'Playback Error' })).toBeInTheDocument();
 
     fetchSpy.mockClear();

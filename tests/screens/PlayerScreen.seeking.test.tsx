@@ -29,7 +29,9 @@ const createMockDriver = () => {
       onStateChangeCb = cb;
       cb('playing');
     }),
-    onError: vi.fn(),
+    onError: vi.fn((cb) => {
+      mockDriver.errorCallback = cb;
+    }),
     onSeekFailure: vi.fn((cb) => {
       onSeekFailureCb = cb;
     }),
@@ -581,11 +583,30 @@ describe('PlayerScreen Seeking & Fast Forward', () => {
         onExit={vi.fn()}
       />
     );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+    await flush();
+
+    // HLS 503 automatically falls back to avplay:direct -> html5:direct before showing error dialog;
+    // fail both direct attempts, then manually retry HLS to surface the server's 503 message cleanly
+    act(() => {
+      mockDriver.errorCallback?.('AVPlay direct failed');
     });
+    await flush();
+    act(() => {
+      mockDriver.errorCallback?.('HTML5 direct failed');
+    });
+    await flush();
+    const hlsRetryBtn = screen.getByRole('button', { name: /play with transcoding/i });
+    act(() => {
+      hlsRetryBtn.click();
+    });
+    await flush();
 
     expect(screen.getByText(/Transcoding failed: Transcoding capacity exceeded \(HTTP 503\)/)).toBeInTheDocument();
   });

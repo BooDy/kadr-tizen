@@ -46,12 +46,14 @@ describe('PlayerScreen 10s Fail-Fast Buffering Timeout', () => {
     // Initial state is buffering/loading
     expect(screen.queryByTestId('error-qr-code')).not.toBeInTheDocument();
 
-    // Advance timers by 10,000ms
-    act(() => {
-      vi.advanceTimersByTime(10000);
-    });
+    // Advance timers through all 4 fallback methods (10s each: avplay:hls -> avplay:direct -> html5:hls -> html5:direct)
+    for (let i = 0; i < 4; i++) {
+      act(() => {
+        vi.advanceTimersByTime(10000);
+      });
+    }
 
-    // Should now display error screen with QR code
+    // Should now display error screen with QR code once all methods time out
     expect(screen.getByText(/Buffering timeout after 10s/i)).toBeInTheDocument();
     expect(screen.getByTestId('error-qr-code')).toBeInTheDocument();
   });

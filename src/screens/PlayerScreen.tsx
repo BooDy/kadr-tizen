@@ -10,6 +10,13 @@ import {
 import { createPlayerDriver, PlayerDriver, PlayerState, VideoLayoutHints } from '../player/driver';
 import { ErrorQRCode, DiagnosticPayload } from '../components/player/ErrorQRCode';
 import {
+  formatPlaybackMethodLabel,
+  getNextFallbackMethod,
+  playbackMethodKey,
+  type PlaybackMethod,
+  type PlaybackMethodKey,
+} from '../player/playbackFallback';
+import {
   KNOWN_COMPATIBILITY_INFO,
   checkAudioCompatibility,
   hasMissingAudioStream,
@@ -425,6 +432,7 @@ export function PlayerScreen({
   const hlsTranscodeFailedRef = useRef<boolean>(false);
   const hlsUnavailableForItemRef = useRef<boolean>(false);
   const directStreamTriedRef = useRef<boolean>(false);
+  const triedMethodsRef = useRef<Set<PlaybackMethodKey>>(new Set());
   const [hlsSeekOffsetMs, setHlsSeekOffsetMs] = useState<number | null>(null);
   const hlsSeekOffsetMsRef = useRef<number | null>(hlsSeekOffsetMs);
   hlsSeekOffsetMsRef.current = hlsSeekOffsetMs;
@@ -714,7 +722,7 @@ export function PlayerScreen({
             } else if (
               !hlsAutoFallbackDoneRef.current &&
               !directStreamTriedRef.current &&
-              canBypassHlsForAudioLessVideo(mergedTechnical, effectiveForceHtml5 || isBrowserEnv)
+              canBypassHlsForAudioLessVideo(mergedTechnical, forceHtml5Ref.current || isBrowserEnv)
             ) {
               hlsAutoFallbackDoneRef.current = true;
               hlsTranscodeFailedRef.current = true;
@@ -727,7 +735,7 @@ export function PlayerScreen({
                 detail.technical.video_codec,
                 activeTrackCodec,
                 detail.technical.container,
-                effectiveForceHtml5 || isBrowserEnv
+                forceHtml5Ref.current || isBrowserEnv
               )
             ) {
               switchHlsMode(true);
@@ -740,6 +748,7 @@ export function PlayerScreen({
             switchHlsMode(false);
           }
           if (modeSwitched) {
+            triedMethodsRef.current.clear();
             clearPlaybackErrorState();
           }
           const probedDurationMs =
@@ -762,32 +771,55 @@ export function PlayerScreen({
     return () => {
       isMounted = false;
     };
-  }, [itemId, apiClient, effectiveForceHtml5, applyDiscoveredAudioTracks, clearPlaybackErrorState]);
+  }, [itemId, apiClient, applyDiscoveredAudioTracks, clearPlaybackErrorState]);
 
   const handleRetry = useCallback((retryWithHls?: boolean) => {
     pauseAfterRestoreRef.current = false;
     restoreResumeMsRef.current = null;
     const html5Preferred =
       preferHtml5Engine || loadPlaybackSettings().preferredPlayerEngine === 'html5';
-    if (html5Preferred) {
-      setForceHtml5(true);
-      forceHtml5Ref.current = true;
-    }
     if (retryWithHls !== undefined) {
+      if (html5Preferred) {
+        setForceHtml5(true);
+        forceHtml5Ref.current = true;
+      }
       hlsAutoFallbackDoneRef.current = !retryWithHls || directStreamTriedRef.current;
       if (retryWithHls) {
         hlsTranscodeFailedRef.current = false;
         hlsUnavailableForItemRef.current = false;
       }
+      // User explicitly chose a specific delivery mode on the error screen: mark all other
+      // methods as tried so this retry tests the requested mode directly instead of bouncing away.
+      const chosenEngine =
+        effectiveForceHtml5 || html5Preferred || isBrowserEnv || isAudioModeRef.current
+          ? 'html5'
+          : 'avplay';
+      const chosenKey = playbackMethodKey({
+        engine: chosenEngine,
+        delivery: retryWithHls ? 'hls' : 'direct',
+      });
+      triedMethodsRef.current = new Set<PlaybackMethodKey>(
+        (['avplay:hls', 'avplay:direct', 'html5:hls', 'html5:direct'] as PlaybackMethodKey[]).filter(
+          (k) => k !== chosenKey
+        )
+      );
       setUseHls(retryWithHls);
     } else {
-      const bypass = canBypassHlsForAudioLessVideo(
+      // Full "Retry Playback": restart the automatic fallback cascade from the initial method.
+      setForceHtml5(html5Preferred);
+      forceHtml5Ref.current = html5Preferred;
+      const nextCompat = computeInitialPlaybackMode(
+        mediaTypeRef.current ?? currentQueueEntryRef.current?.mediaType,
         technicalInfoRef.current ?? technical,
-        effectiveForceHtml5 || html5Preferred || isBrowserEnv
+        html5Preferred || isBrowserEnv
       );
-      hlsAutoFallbackDoneRef.current = bypass;
+      setUseHls(nextCompat.useHls);
+      isHlsRef.current = nextCompat.useHls;
+      hlsAutoFallbackDoneRef.current = nextCompat.autoFallbackDone;
       hlsTranscodeFailedRef.current = false;
+      hlsUnavailableForItemRef.current = false;
       directStreamTriedRef.current = false;
+      triedMethodsRef.current.clear();
     }
     clearPlaybackErrorState();
     setReloadKey((k) => k + 1);
@@ -797,6 +829,9 @@ export function PlayerScreen({
     pauseAfterRestoreRef.current = false;
     restoreResumeMsRef.current = null;
     setForceHtml5(true);
+    forceHtml5Ref.current = true;
+    triedMethodsRef.current.add('avplay:hls');
+    triedMethodsRef.current.add('avplay:direct');
     clearPlaybackErrorState();
     setReloadKey((k) => k + 1);
   }, [clearPlaybackErrorState]);
@@ -952,6 +987,7 @@ export function PlayerScreen({
     hlsTranscodeFailedRef.current = false;
     hlsUnavailableForItemRef.current = false;
     directStreamTriedRef.current = false;
+    triedMethodsRef.current.clear();
     reportedErrorKeysRef.current.clear();
     audioEndedHandledItemIdRef.current = null;
     hlsSeekOffsetMsRef.current = null;
@@ -1718,28 +1754,14 @@ export function PlayerScreen({
     const streamStartOffsetMs = isHls && activeStartMs > 0 ? activeStartMs : 0;
     streamStartOffsetMsRef.current = streamStartOffsetMs;
 
-    let hlsProbeSucceeded = false;
-    let hasPlayedCurrentStream = false;
-
-    const canDirectPlayCodecs = () => {
-      if (hlsAutoFallbackDoneRef.current || directStreamTriedRef.current) {
-        return false;
-      }
-      const fallbackTech = technicalInfoRef.current ?? technical;
-      if (!fallbackTech) {
-        return true;
-      }
-      if (isAudioModeRef.current) {
-        return checkAudioCompatibility(fallbackTech.audio_codec, fallbackTech.container).isSupported;
-      }
-      const useHtml5Mode = effectiveForceHtml5 || isBrowserEnv;
-      return isSupportedOnSamsungTv(
-        fallbackTech.video_codec,
-        fallbackTech.audio_codec,
-        useHtml5Mode ? fallbackTech.container : undefined,
-        useHtml5Mode
-      );
+    const currentMethod: PlaybackMethod = {
+      engine: effectiveForceHtml5 || isBrowserEnv || isAudioMode ? 'html5' : 'avplay',
+      delivery: isHls ? 'hls' : 'direct',
     };
+    triedMethodsRef.current.add(playbackMethodKey(currentMethod));
+
+    let hasPlayedCurrentStream = false;
+    let fallbackTriggered = false;
 
     const driver = createPlayerDriver(effectiveForceHtml5 || isAudioMode);
     driverRef.current = driver;
@@ -1808,7 +1830,7 @@ export function PlayerScreen({
         pendingTargetMs !== null && pendingTargetMs !== undefined && pendingTargetMs >= 0
           ? Math.floor(pendingTargetMs / 1000)
           : undefined;
-      const dedupKey = `${params.errorCode}:${stage}:${deliveryMode}:${targetSeconds ?? ''}`;
+      const dedupKey = `${params.errorCode}:${stage}:${deliveryMode}:${currentMethod.engine}:${targetSeconds ?? ''}`;
       if (reportedErrorKeysRef.current.has(dedupKey)) {
         return;
       }
@@ -1850,19 +1872,113 @@ export function PlayerScreen({
       }
     };
 
+    // Releases the server-side ffmpeg transcode for an HLS session we no longer need
+    const deleteHlsSession = (sessionId: string) => {
+      if (typeof fetch !== 'function') return;
+      try {
+        fetch(`${cleanServerUrl}/api/v1/media/${itemId}/hls/sessions/${sessionId}`, {
+          method: 'DELETE',
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        }).catch(() => {});
+      } catch {
+        // Ignored
+      }
+    };
+    const extractHlsSessionId = (playlistText: string): string | null => {
+      const match = playlistText.match(/\/hls\/sessions\/([0-9a-f-]{36})\//i);
+      return match && match[1] ? match[1] : null;
+    };
+
+    const tryNextPlaybackMethod = (opts: {
+      reason: string;
+      markHlsUnavailable?: boolean;
+      skipOtherHlsInCascade?: boolean;
+    }): boolean => {
+      if (fallbackTriggered) return true;
+      if (opts.markHlsUnavailable) {
+        hlsUnavailableForItemRef.current = true;
+      }
+      if (opts.skipOtherHlsInCascade) {
+        triedMethodsRef.current.add('avplay:hls');
+        triedMethodsRef.current.add('html5:hls');
+      }
+      const next = getNextFallbackMethod({
+        current: currentMethod,
+        tried: triedMethodsRef.current,
+        avplayAvailable: !preferHtml5Engine && !isBrowserEnv && !isAudioMode,
+        hlsUnavailable: hlsUnavailableForItemRef.current,
+      });
+      if (!next) {
+        return false;
+      }
+
+      fallbackTriggered = true;
+      if (activeHlsSessionId) {
+        const idToDelete = activeHlsSessionId;
+        activeHlsSessionId = null;
+        deleteHlsSession(idToDelete);
+      }
+
+      const fallbackErrorCode =
+        currentMethod.delivery === 'hls' &&
+        next.delivery === 'direct' &&
+        currentMethod.engine === next.engine
+          ? 'HLS_TO_DIRECT_FALLBACK'
+          : 'PLAYBACK_METHOD_FALLBACK';
+
+      emitPlaybackIssue({
+        severity: 'warning',
+        errorCode: fallbackErrorCode,
+        message: `${opts.reason}; switching to ${formatPlaybackMethodLabel(next)}`,
+      });
+
+      // Preserve playback position if we had already progressed midstream
+      if (positionMsRef.current > 0) {
+        if (next.delivery === 'hls') {
+          hlsSeekOffsetMsRef.current = positionMsRef.current;
+          setHlsSeekOffsetMs(positionMsRef.current);
+        } else {
+          hlsSeekOffsetMsRef.current = null;
+          setHlsSeekOffsetMs(null);
+          restoreResumeMsRef.current = positionMsRef.current;
+        }
+      }
+
+      const nextForceHtml5 = next.engine === 'html5';
+      const nextUseHls = next.delivery === 'hls';
+      if (!nextUseHls) {
+        hlsAutoFallbackDoneRef.current = true;
+      }
+      if (nextForceHtml5 !== forceHtml5) {
+        setForceHtml5(nextForceHtml5);
+        forceHtml5Ref.current = nextForceHtml5;
+      }
+      if (nextUseHls !== useHls) {
+        setUseHls(nextUseHls);
+        isHlsRef.current = nextUseHls;
+      }
+      setPlayerState('buffering');
+      playerStateRef.current = 'buffering';
+      return true;
+    };
+
     const bufferWatchdog = setTimeout(() => {
       if (
+        !fallbackTriggered &&
         playerStateRef.current !== 'playing' &&
         !isDocumentHiddenRef.current &&
         !(playerStateRef.current === 'paused' && !pauseAfterRestoreRef.current)
       ) {
         console.error('[PlayerScreen] 10s buffering timeout fired');
+        driver.destroy();
+        if (tryNextPlaybackMethod({ reason: 'Buffering timeout after 10s' })) {
+          return;
+        }
         emitPlaybackIssue({
           severity: 'error',
           errorCode: 'BUFFER_WATCHDOG_TIMEOUT',
           message: 'Buffering timeout after 10s',
         });
-        driver.destroy();
         setPlayerState('error');
         playerStateRef.current = 'error';
         setPlaybackError({
@@ -1959,46 +2075,20 @@ export function PlayerScreen({
       }
     });
 
-    // Releases the server-side ffmpeg transcode for an HLS session we no longer need
-    const deleteHlsSession = (sessionId: string) => {
-      if (typeof fetch !== 'function') return;
-      try {
-        fetch(`${cleanServerUrl}/api/v1/media/${itemId}/hls/sessions/${sessionId}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        }).catch(() => {});
-      } catch {
-        // Ignored
-      }
-    };
-    const extractHlsSessionId = (playlistText: string): string | null => {
-      const match = playlistText.match(/\/hls\/sessions\/([0-9a-f-]{36})\//i);
-      return match && match[1] ? match[1] : null;
-    };
-
     driver.onError((err) => {
-      if (!isMounted || driverRef.current !== driver) return;
+      if (!isMounted || driverRef.current !== driver || fallbackTriggered) return;
       clearTimeout(bufferWatchdog);
       pauseAfterRestoreRef.current = false;
       restoreResumeMsRef.current = null;
-      if (isHls && hlsProbeSucceeded && !hasPlayedCurrentStream && canDirectPlayCodecs()) {
-        emitPlaybackIssue({
-          severity: 'warning',
-          errorCode: 'HLS_TO_DIRECT_FALLBACK',
-          message: `HLS playback failed before start (${err || 'unknown'}); switching to Direct Play`,
-        });
-        if (activeHlsSessionId) {
-          const idToDelete = activeHlsSessionId;
-          activeHlsSessionId = null;
-          deleteHlsSession(idToDelete);
-        }
-        hlsAutoFallbackDoneRef.current = true;
-        hlsTranscodeFailedRef.current = true;
-        setUseHls(false);
+      const errMsg = err || 'Playback failed';
+      if (
+        tryNextPlaybackMethod({
+          reason: `${formatPlaybackMethodLabel(currentMethod)} failed (${errMsg})`,
+        })
+      ) {
         return;
       }
       console.error('[PlayerScreen] Playback error:', err);
-      const errMsg = err || 'Playback failed';
       emitPlaybackIssue({
         severity: 'error',
         errorCode: 'DRIVER_ERROR',
@@ -2063,10 +2153,17 @@ export function PlayerScreen({
           ? driver.init(containerRef.current, streamUrl, initialDriverTime, initHints)
           : driver.init(containerRef.current, streamUrl, initialDriverTime);
       const handleInitError = (err: any) => {
-        if (!isMounted || driverRef.current !== driver) return;
+        if (!isMounted || driverRef.current !== driver || fallbackTriggered) return;
         clearTimeout(bufferWatchdog);
-        console.error('[PlayerScreen] Driver init failed:', err);
         const errMsg = err?.message || String(err);
+        if (
+          tryNextPlaybackMethod({
+            reason: `${formatPlaybackMethodLabel(currentMethod)} init failed (${errMsg})`,
+          })
+        ) {
+          return;
+        }
+        console.error('[PlayerScreen] Driver init failed:', err);
         emitPlaybackIssue({
           severity: 'error',
           errorCode: 'DRIVER_INIT_FAILED',
@@ -2116,56 +2213,59 @@ export function PlayerScreen({
           return;
         }
 
-        if (
-          isHls &&
-          !probeRes.ok &&
-          !hlsAutoFallbackDoneRef.current &&
-          !directStreamTriedRef.current
-        ) {
-          const fallbackTech = technicalInfoRef.current ?? technical;
-          const canDirectPlayStrict =
-            !fallbackTech ||
-            (isAudioModeRef.current
-              ? checkAudioCompatibility(fallbackTech.audio_codec, fallbackTech.container).isSupported
-              : isSupportedOnSamsungTv(
-                  fallbackTech.video_codec,
-                  fallbackTech.audio_codec,
-                  fallbackTech.container,
-                  effectiveForceHtml5 || isBrowserEnv
-                ));
+        if (isHls && !probeRes.ok) {
+          clearTimeout(bufferWatchdog);
           const isTranscoderCrashStatus =
             probeRes.status === 500 || probeRes.status === 502 || probeRes.status === 504;
-
-          if (
-            probeRes.status === 409 ||
+          if (isTranscoderCrashStatus) {
+            hlsTranscodeFailedRef.current = true;
+          }
+          const isPermanentHlsUnavailable =
             probeRes.status === 404 ||
+            probeRes.status === 409 ||
             probeRes.status === 501 ||
-            (isTranscoderCrashStatus && canDirectPlayCodecs()) ||
-            ((probeRes.status === 503 || probeRes.status === 429) && canDirectPlayStrict)
+            probeRes.status === 503 ||
+            isTranscoderCrashStatus;
+          if (
+            tryNextPlaybackMethod({
+              reason: `HLS pre-flight returned HTTP ${probeRes.status}`,
+              markHlsUnavailable: isPermanentHlsUnavailable,
+              skipOtherHlsInCascade: true,
+            })
           ) {
-            // Automatic Direct-Play fallback when HLS fails or is unsupported for this item
-            // (e.g. HTTP 500 ffmpeg crash on audio-less videos `#1346`, 409 PLAYBACK_DIRECT_ONLY,
-            // or 404/501/503 where Direct Stream `/api/v1/stream/{id}` can play).
-            clearTimeout(bufferWatchdog);
-            emitPlaybackIssue({
-              severity: 'warning',
-              errorCode: 'HLS_TO_DIRECT_FALLBACK',
-              message: `HLS pre-flight returned HTTP ${probeRes.status}; switching to Direct Play`,
-            });
-            hlsAutoFallbackDoneRef.current = true;
-            if (isTranscoderCrashStatus) {
-              hlsTranscodeFailedRef.current = true;
-            }
-            if (
-              probeRes.status === 409 ||
-              probeRes.status === 503 ||
-              isTranscoderCrashStatus
-            ) {
-              hlsUnavailableForItemRef.current = true;
-            }
-            setUseHls(false);
             return;
           }
+
+          // No fallback method remains: surface the server's reason instead of spinning until timeout.
+          let serverErr = probeRes.statusText || 'Transcoding request failed';
+          try {
+            const data = await probeRes.json();
+            if (data && typeof data.error === 'string') {
+              serverErr = data.error;
+            } else if (data && typeof data.message === 'string') {
+              serverErr = data.message;
+            }
+          } catch {
+            // Keep default serverErr
+          }
+          if (!isMounted) return;
+          const formattedErr = /^transcoding failed/i.test(serverErr.trim())
+            ? `${serverErr} (HTTP ${probeRes.status})`
+            : `Transcoding failed: ${serverErr} (HTTP ${probeRes.status})`;
+          emitPlaybackIssue({
+            severity: 'error',
+            errorCode: 'STREAM_PROBE_FAILED',
+            message: formattedErr,
+          });
+          setPlayerState('error');
+          playerStateRef.current = 'error';
+          setPlaybackError({
+            message: formattedErr,
+            streamUrl,
+            driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
+            statusCode: probeRes.status,
+          });
+          return;
         }
 
         if (probeRes.status === 404) {
@@ -2200,45 +2300,7 @@ export function PlayerScreen({
           return;
         }
 
-        if (isHls && !probeRes.ok) {
-          // Surface the server's reason (e.g. transcoding capacity exceeded, ffmpeg failure,
-          // timed out) instead of letting the player spin until the generic buffering timeout.
-          clearTimeout(bufferWatchdog);
-          let serverErr = probeRes.statusText || 'Transcoding request failed';
-          try {
-            const data = await probeRes.json();
-            if (data && typeof data.error === 'string') {
-              serverErr = data.error;
-            } else if (data && typeof data.message === 'string') {
-              serverErr = data.message;
-            }
-          } catch {
-            // Keep default serverErr
-          }
-          if (!isMounted) return;
-          const formattedErr = /^transcoding failed/i.test(serverErr.trim())
-            ? `${serverErr} (HTTP ${probeRes.status})`
-            : `Transcoding failed: ${serverErr} (HTTP ${probeRes.status})`;
-          emitPlaybackIssue({
-            severity: 'error',
-            errorCode: 'STREAM_PROBE_FAILED',
-            message: formattedErr,
-          });
-          setPlayerState('error');
-          playerStateRef.current = 'error';
-          setPlaybackError({
-            message: formattedErr,
-            streamUrl,
-            driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
-            statusCode: probeRes.status,
-          });
-          return;
-        }
-
         if (probeRes.ok) {
-          if (isHls) {
-            hlsProbeSucceeded = true;
-          }
           try {
             if (isHls && typeof probeRes.text === 'function') {
               const playlistText = await probeRes.text();
