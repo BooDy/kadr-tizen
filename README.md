@@ -6,7 +6,7 @@
 
   **Native 10-foot Smart TV client for the [Kadr (كادر)](https://github.com/BooDy/kadr) self-hosted media server**
 
-  [![Version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](CHANGELOG.md)
+  [![Version](https://img.shields.io/badge/version-v1.2.0-blue.svg)](CHANGELOG.md)
   ![Platform](https://img.shields.io/badge/Platform-Samsung%20Tizen%20TV%205.0%2B-1428A0.svg)
   ![Engine](https://img.shields.io/badge/Target-Chromium%2069%2B%20%7C%20AVPlay-emerald.svg)
   ![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react)
@@ -284,7 +284,7 @@ npm run deploy:tv -- <TV_LAN_IP>
 
 ### Automated GitHub Releases & Optional CI Signing
 
-Pushing any `v*` tag (e.g. `git tag -a v1.1.0 -m "v1.1.0" && git push origin --follow-tags`) triggers [`.github/workflows/ci-and-release.yml`](.github/workflows/ci-and-release.yml):
+Pushing any `v*` tag (e.g. `git tag -a v1.2.0 -m "v1.2.0" && git push origin --follow-tags`) triggers [`.github/workflows/ci-and-release.yml`](.github/workflows/ci-and-release.yml):
 1. Runs the zero-`gap-*` check, dual `tsconfig` check, full Vitest suite, and `chrome69` production build.
 2. Packages `kadr.wgt` + `kadr.wgt.sha256` (signed automatically if optional repository secrets `TIZEN_AUTHOR_CERT_BASE64`, `TIZEN_AUTHOR_PASSWORD`, `TIZEN_DISTRIBUTOR_CERT_BASE64`, and `TIZEN_DISTRIBUTOR_PASSWORD` are configured; otherwise builds a clean unsigned `.wgt` archive ready for per-TV DUID re-signing).
 3. Verifies `sha256sum -c kadr.wgt.sha256` in an isolated release job and publishes a GitHub Release with `kadr.wgt` and `kadr.wgt.sha256` attached.

@@ -5,6 +5,15 @@ All notable changes to the Kadr Samsung Tizen TV client (`kadr-tizenos`) will be
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.0] - 2026-12-26
+
+### Added
+- **Manual Subtitle File Picker (`Browse Files`)**: Added a D-pad-navigable **Browse Files** tab in `SubtitleModal` to browse library folders for local `.srt`, `.vtt`, `.ass`, `.ssa`, and `.sub` files and attach them directly to the active video (requiring Kadr Server v0.8.0+).
+- **Folder Browser Natural Sorting & Sort Selector**: Folders now default to natural numeric **Name (A–Z)** order (so `Episode 2` sorts before `Episode 10`), with a header **Sort** button (`Name (A–Z)`, `Name (Z–A)`, `Last Added`, `Oldest Added`, `Release Year`) persisted in `localStorage` and applied across directories, media cards, `Play All`, and selected item queues.
+
+### Fixed
+- **Series Next / Previous Controls in Player**: Fixed missing `Prev` / `Next` episode buttons in `PlayerOSD` when playing an episode directly or from the Folder Browser by guarding `isShow` on `ItemDetailModal`, passing the sorted folder queue from `FolderBrowserModal`, and hydrating sibling series or folder episodes automatically in `App.tsx`.
+
 ## [v1.1.0] - 2026-12-12
 
 ### Added
