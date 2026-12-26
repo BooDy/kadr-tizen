@@ -1,8 +1,27 @@
 import { useState, useEffect, useContext, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import { Check, Download, Globe, ListFilter, X, Search, Loader2, Type, Clock } from 'lucide-react';
+import {
+  Check,
+  Download,
+  Globe,
+  ListFilter,
+  X,
+  Search,
+  Loader2,
+  Type,
+  Clock,
+  FolderOpen,
+  Folder,
+  FileText,
+  ArrowUp,
+} from 'lucide-react';
 import { SubtitleTrack } from '../../types/kadr';
 import { ApiClient } from '../../api/client';
+import {
+  attachSubtitleFile,
+  browseItemSubtitleFiles,
+  type SubtitleBrowseResponse,
+} from '../../api/subtitles';
 import { TVKeys } from '../../navigation/keys';
 import { FocusContext } from '../../navigation/FocusContext';
 import { isTextInputElement } from '../../navigation/useFocusable';
@@ -135,7 +154,7 @@ export function SubtitleModal({
   subtitleStatus,
   onClose,
 }: SubtitleModalProps) {
-  const [activeTab, setActiveTab] = useState<'tracks' | 'search' | 'appearance' | 'timing'>('tracks');
+  const [activeTab, setActiveTab] = useState<'tracks' | 'browse' | 'search' | 'appearance' | 'timing'>('tracks');
   const hasAppearance = Boolean(settings && onChangeSettings);
   const hasTiming = Boolean(onChangeDelay) && selectedSubtitleId !== null;
   const [selectedLang, setSelectedLang] = useState<string>('eng');
@@ -143,6 +162,12 @@ export function SubtitleModal({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [browseData, setBrowseData] = useState<SubtitleBrowseResponse | null>(null);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [attachingPath, setAttachingPath] = useState<string | null>(null);
+  const browsePathRef = useRef<string | undefined>(undefined);
+  const browseReqSeqRef = useRef(0);
   const focusCtx = useContext(FocusContext);
   const pushTrap = focusCtx?.pushTrap;
   const popTrap = focusCtx?.popTrap;
@@ -185,6 +210,8 @@ export function SubtitleModal({
             subtitlesRef.current.some((t) => t.id === selectedSubtitleIdRef.current)
             ? `sub-track-${selectedSubtitleIdRef.current}`
             : 'sub-track-off'
+          : activeTab === 'browse'
+          ? 'sub-tab-browse'
           : activeTab === 'appearance'
           ? `sub-set-size-${settings?.fontSize ?? 'medium'}`
           : activeTab === 'timing'
@@ -194,6 +221,61 @@ export function SubtitleModal({
     }
   }, [isOpen, activeTab, setFocusedId]);
 
+  // Reset browse cache when item changes
+  useEffect(() => {
+    setBrowseData(null);
+    setBrowseError(null);
+    setAttachingPath(null);
+    browsePathRef.current = undefined;
+  }, [itemId]);
+
+  const loadBrowseFolder = async (path?: string) => {
+    const seq = ++browseReqSeqRef.current;
+    browsePathRef.current = path;
+    setBrowseLoading(true);
+    setBrowseError(null);
+    try {
+      const res = await browseItemSubtitleFiles(apiClient, itemId, path);
+      if (browseReqSeqRef.current !== seq) return;
+      setBrowseData(res);
+      if (setFocusedId) {
+        if (res.files.length > 0) {
+          setFocusedId('sub-browse-file-0');
+        } else if (res.directories.length > 0) {
+          setFocusedId('sub-browse-dir-0');
+        } else if (res.can_go_up) {
+          setFocusedId('sub-browse-up');
+        } else {
+          setFocusedId('sub-tab-browse');
+        }
+      }
+    } catch (err: any) {
+      if (browseReqSeqRef.current !== seq) return;
+      setBrowseError(err?.message || 'Failed to browse subtitle files.');
+      setFocusedId?.('sub-browse-retry');
+    } finally {
+      if (browseReqSeqRef.current === seq) {
+        setBrowseLoading(false);
+      }
+    }
+  };
+
+  const handleAttachFile = async (filePath: string) => {
+    if (attachingPath) return;
+    setAttachingPath(filePath);
+    setBrowseError(null);
+    try {
+      const track = await attachSubtitleFile(apiClient, itemId, filePath);
+      onSubtitleDownloaded?.(track);
+      onSelectSubtitle(track.id);
+      setActiveTab('tracks');
+    } catch (err: any) {
+      setBrowseError(err?.message || 'Failed to attach subtitle file.');
+    } finally {
+      setAttachingPath(null);
+    }
+  };
+
   // Shift focus when switching tabs
   useEffect(() => {
     if (!isOpen || !setFocusedId) return;
@@ -201,6 +283,8 @@ export function SubtitleModal({
       prevTabRef.current = activeTab;
       if (activeTab === 'search') {
         setFocusedId('sub-lang-eng');
+      } else if (activeTab === 'browse') {
+        setFocusedId('sub-tab-browse');
       } else if (activeTab === 'appearance') {
         setFocusedId(`sub-set-size-${settings?.fontSize ?? 'medium'}`);
       } else if (activeTab === 'timing') {
@@ -344,8 +428,26 @@ export function SubtitleModal({
                 <ListFilter className="w-4 h-4 inline mr-2" /> Current Tracks ({subtitles.length})
               </SubModalButton>
               <SubModalButton
-                id="sub-tab-search"
+                id="sub-tab-browse"
                 order={2}
+                variant={activeTab === 'browse' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setActiveTab('browse');
+                  if (!browseData && !browseLoading) {
+                    void loadBrowseFolder(undefined);
+                  }
+                }}
+                className={`!px-5 !py-2 !ml-2 rounded-lg font-bold text-sm transition-all cursor-pointer ${
+                  activeTab === 'browse'
+                    ? '!bg-[#FF6B00] !text-white shadow-lg'
+                    : '!text-[#F5E5E5]/70 hover:!text-white !bg-[#2A0A0A]'
+                }`}
+              >
+                <FolderOpen className="w-4 h-4 inline mr-2" /> Browse Files
+              </SubModalButton>
+              <SubModalButton
+                id="sub-tab-search"
+                order={3}
                 variant={activeTab === 'search' ? 'primary' : 'secondary'}
                 onClick={() => {
                   setActiveTab('search');
@@ -365,7 +467,7 @@ export function SubtitleModal({
               {hasAppearance && (
                 <SubModalButton
                   id="sub-tab-appearance"
-                  order={3}
+                  order={4}
                   variant={activeTab === 'appearance' ? 'primary' : 'secondary'}
                   onClick={() => setActiveTab('appearance')}
                   className={`!px-5 !py-2 !ml-2 rounded-lg font-bold text-sm transition-all cursor-pointer ${
@@ -380,7 +482,7 @@ export function SubtitleModal({
               {hasTiming && (
                 <SubModalButton
                   id="sub-tab-timing"
-                  order={4}
+                  order={5}
                   variant={activeTab === 'timing' ? 'primary' : 'secondary'}
                   onClick={() => setActiveTab('timing')}
                   className={`!px-5 !py-2 !ml-2 rounded-lg font-bold text-sm transition-all cursor-pointer ${
@@ -396,7 +498,7 @@ export function SubtitleModal({
           </div>
           <SubModalButton
             id="sub-modal-close"
-            order={5}
+            order={6}
             variant="secondary"
             onClick={onClose}
             className="!p-2.5 !rounded-full hover:!bg-white/10 !text-[#F5E5E5]/70 hover:!text-white transition cursor-pointer"
@@ -408,7 +510,114 @@ export function SubtitleModal({
 
         {/* Tab Content */}
         <div className="flex-1 overflow-y-auto p-8 scrollbar-none">
-          {activeTab === 'timing' && hasTiming && onChangeDelay ? (
+          {activeTab === 'browse' ? (
+            <div data-testid="subtitle-browse-panel" className="space-y-4">
+              <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#3B1111] border border-[rgba(245,229,229,0.08)]">
+                <div className="flex items-center min-w-0">
+                  <FolderOpen className="w-5 h-5 text-[#FFB800] mr-3 shrink-0" />
+                  <span
+                    data-testid="subtitle-browse-path"
+                    className="font-mono text-sm text-[#F5E5E5]/90 truncate"
+                  >
+                    /{browseData?.current_path || ''}
+                  </span>
+                </div>
+                <span className="text-xs text-[#F5E5E5]/50 ml-4 shrink-0">
+                  .srt · .vtt · .ass · .ssa
+                </span>
+              </div>
+
+              {browseError && (
+                <div
+                  data-testid="subtitle-browse-error"
+                  className="p-4 rounded-xl bg-[#D43F15]/20 border border-[#D43F15]/40 text-[#fca5a5] text-sm flex items-center justify-between"
+                >
+                  <span>{browseError}</span>
+                  <SubModalButton
+                    id="sub-browse-retry"
+                    order={10}
+                    variant="secondary"
+                    onClick={() => void loadBrowseFolder(browsePathRef.current)}
+                    className="!px-4 !py-2 !ml-4 rounded-lg text-sm font-bold"
+                  >
+                    Retry
+                  </SubModalButton>
+                </div>
+              )}
+
+              {browseLoading ? (
+                <div className="flex items-center justify-center py-16 text-[#F5E5E5]/70 text-lg">
+                  <Loader2 className="w-6 h-6 animate-spin mr-3 text-[#FF6B00]" />
+                  Loading folder…
+                </div>
+              ) : browseData ? (
+                <div className="space-y-2.5">
+                  {browseData.can_go_up && browseData.parent_path !== null && (
+                    <SubModalButton
+                      id="sub-browse-up"
+                      order={11}
+                      variant="secondary"
+                      onClick={() => void loadBrowseFolder(browseData.parent_path ?? '')}
+                      className="w-full !justify-start !px-5 !py-3.5 rounded-xl bg-[#3B1111] border border-[rgba(245,229,229,0.1)] text-left"
+                    >
+                      <ArrowUp className="w-5 h-5 text-[#FFB800] mr-3 shrink-0" />
+                      <span className="font-bold text-[#F5E5E5]">.. (Parent Folder)</span>
+                    </SubModalButton>
+                  )}
+
+                  {browseData.directories.map((dir, idx) => (
+                    <SubModalButton
+                      key={dir.path}
+                      id={`sub-browse-dir-${idx}`}
+                      order={20 + idx}
+                      variant="secondary"
+                      onClick={() => void loadBrowseFolder(dir.path)}
+                      className="w-full !justify-start !px-5 !py-3.5 rounded-xl bg-[#3B1111] border border-[rgba(245,229,229,0.08)] text-left"
+                    >
+                      <Folder className="w-5 h-5 text-[#FFB800] mr-3 shrink-0" />
+                      <span className="font-semibold text-[#F5E5E5] truncate">{dir.name}</span>
+                    </SubModalButton>
+                  ))}
+
+                  {browseData.files.map((file, idx) => {
+                    const isAttaching = attachingPath === file.path;
+                    return (
+                      <SubModalButton
+                        key={file.path}
+                        id={`sub-browse-file-${idx}`}
+                        order={200 + idx}
+                        variant="secondary"
+                        disabled={Boolean(attachingPath)}
+                        onClick={() => void handleAttachFile(file.path)}
+                        className="w-full !justify-between !px-5 !py-3.5 rounded-xl bg-[#3B1111] border border-[rgba(255,107,0,0.2)] text-left"
+                      >
+                        <div className="flex items-center min-w-0">
+                          {isAttaching ? (
+                            <Loader2 className="w-5 h-5 text-[#FF6B00] animate-spin mr-3 shrink-0" />
+                          ) : (
+                            <FileText className="w-5 h-5 text-[#FF6B00] mr-3 shrink-0" />
+                          )}
+                          <span className="font-semibold text-[#F5E5E5] truncate">{file.name}</span>
+                        </div>
+                        <span className="ml-4 px-2.5 py-0.5 rounded bg-[#2A0A0A] text-[#FFB871] font-mono text-xs font-bold uppercase shrink-0">
+                          {file.format}
+                        </span>
+                      </SubModalButton>
+                    );
+                  })}
+
+                  {browseData.directories.length === 0 && browseData.files.length === 0 && (
+                    <div
+                      data-testid="subtitle-browse-empty"
+                      className="text-center py-12 text-[#F5E5E5]/60 text-base"
+                    >
+                      No subtitle files or subfolders found in this folder.
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : activeTab === 'timing' && hasTiming && onChangeDelay ? (
             <div data-testid="subtitle-timing-panel" style={{ textAlign: 'center' }}>
               <div
                 className="text-[#F5E5E5]/70"
