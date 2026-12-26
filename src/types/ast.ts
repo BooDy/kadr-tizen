@@ -18,6 +18,7 @@ export interface CardViewModel {
   season?: number;
   episode?: number;
   is_favorite?: boolean;
+  added_at?: number;
 }
 
 export interface HeroBannerWidgetNode {

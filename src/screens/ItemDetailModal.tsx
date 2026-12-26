@@ -730,10 +730,14 @@ export function ItemDetailModal({
     [client, serverUrl]
   );
 
+  const isEpisode = Boolean(
+    effectiveItem?.card?.media_type === 'episode' || effectiveItem?.media_type === 'episode'
+  );
   const isShow = Boolean(
-    effectiveItem?.card?.media_type === 'show' ||
-      effectiveItem?.media_type === 'show' ||
-      (effectiveItem?.episodes && effectiveItem.episodes.length > 0)
+    !isEpisode &&
+      (effectiveItem?.card?.media_type === 'show' ||
+        effectiveItem?.media_type === 'show' ||
+        (effectiveItem?.episodes && effectiveItem.episodes.length > 0))
   );
 
   const episodes = useMemo(() => effectiveItem?.episodes || [], [effectiveItem?.episodes]);

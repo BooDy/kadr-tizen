@@ -1438,14 +1438,6 @@ describe('FolderBrowserModal', () => {
     expect(onPlayQueue).toHaveBeenCalledWith(
       [
         {
-          id: 801,
-          title: 'Speak to Me',
-          subtitle: 'Pink Floyd',
-          posterUrl: '/api/v1/artwork/801/poster',
-          mediaType: 'music',
-          resumeMs: 42,
-        },
-        {
           id: 802,
           title: 'Breathe',
           subtitle: 'Pink Floyd',
@@ -1460,6 +1452,14 @@ describe('FolderBrowserModal', () => {
           posterUrl: '/api/v1/artwork/803/poster',
           mediaType: 'live_channel',
           resumeMs: 0,
+        },
+        {
+          id: 801,
+          title: 'Speak to Me',
+          subtitle: 'Pink Floyd',
+          posterUrl: '/api/v1/artwork/801/poster',
+          mediaType: 'music',
+          resumeMs: 42,
         },
       ],
       0

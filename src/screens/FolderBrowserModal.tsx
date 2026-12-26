@@ -15,7 +15,16 @@ import { useFocusable } from '../navigation/useFocusable';
 import { TVButton } from '../components/tv/TVButton';
 import { PillButton } from '../components/tv/PillButton';
 import { TVKeys } from '../navigation/keys';
-import { Folder, Play, Loader2, Lock, ImageIcon, ArrowLeft, X, ListPlus, Film } from 'lucide-react';
+import { Folder, Play, Loader2, Lock, ImageIcon, ArrowLeft, X, ListPlus, Film, ArrowUpDown } from 'lucide-react';
+import {
+  FolderSortOption,
+  getFolderSortLabel,
+  getNextFolderSort,
+  loadFolderSort,
+  saveFolderSort,
+  sortFolderDirectories,
+  sortFolderItems,
+} from '../utils/folderSort';
 import { getAuthenticatedImageUrl } from '../utils/imageUrl';
 import { toResumePercentageSentinel } from '../utils/playbackProgress';
 import {
@@ -38,7 +47,7 @@ export interface FolderBrowserModalProps {
   initialPath?: string;
   initialFocusItemId?: number | string;
   onClose: () => void;
-  onSelectItem: (itemId: number | string) => void;
+  onSelectItem: (itemId: number | string, folderQueue?: PlaylistQueuePlayItem[]) => void;
   onSelectImage: (images: FolderImage[], initialIndex: number) => void;
   onStartSlideshow: (images: FolderImage[]) => void;
   onPlayQueue?: (queue: PlaylistQueuePlayItem[], startIndex: number) => void;
@@ -833,6 +842,7 @@ export function FolderBrowserModal({
   const [error, setError] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const [internalAddTarget, setInternalAddTarget] = useState<AddToPlaylistTarget | null>(null);
+  const [folderSort, setFolderSort] = useState<FolderSortOption>(() => loadFolderSort());
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1044,11 +1054,52 @@ export function FolderBrowserModal({
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
 
+  const sortedDirectories = useMemo(
+    () => sortFolderDirectories(folderData?.directories || [], folderSort),
+    [folderData?.directories, folderSort]
+  );
+  const sortedItems = useMemo(
+    () => sortFolderItems(folderData?.items || [], folderSort),
+    [folderData?.items, folderSort]
+  );
+  const sortedItemsRef = useRef(sortedItems);
+  sortedItemsRef.current = sortedItems;
+  const sortedFolderData = useMemo<LibraryFolderResponse | null>(
+    () =>
+      folderData
+        ? {
+            ...folderData,
+            directories: sortedDirectories,
+            items: sortedItems,
+          }
+        : null,
+    [folderData, sortedDirectories, sortedItems]
+  );
+
   const handleSelectItemCard = useCallback((itemId: number | string, nodeId: string) => {
     setIsUserScrolling(false);
     lastFocusedItemIdRef.current = nodeId;
     setFocusedIdRef.current?.(nodeId);
-    onSelectItemRef.current(itemId);
+    const items = sortedItemsRef.current;
+    const folderQueue: PlaylistQueuePlayItem[] | undefined =
+      items.length > 1
+        ? items.map((item) => ({
+            id: item.id,
+            title: item.title,
+            subtitle: item.subtitle,
+            posterUrl: item.poster_url,
+            mediaType: item.media_type,
+            resumeMs:
+              item.media_type === 'live_channel'
+                ? 0
+                : toResumePercentageSentinel(item.playback_progress),
+          }))
+        : undefined;
+    if (folderQueue) {
+      onSelectItemRef.current(itemId, folderQueue);
+    } else {
+      onSelectItemRef.current(itemId);
+    }
   }, []);
 
   const handleSelectPhotoCard = useCallback((idx: number, nodeId: string) => {
@@ -1064,8 +1115,13 @@ export function FolderBrowserModal({
     !loading &&
     !isLocked &&
     !error &&
-    (folderData?.items?.length ?? 0) > 0 &&
+    sortedItems.length > 0 &&
     Boolean(onPlayQueue);
+  const showSortBtn =
+    !loading &&
+    !isLocked &&
+    !error &&
+    (sortedItems.length > 0 || sortedDirectories.length > 0);
   const showAddFolderBtn =
     !loading && !isLocked && !error && !libraryId.startsWith('plugin://');
 
@@ -1079,6 +1135,9 @@ export function FolderBrowserModal({
     if (showPlayAllBtn) {
       ids.add('play-folder-all-btn');
     }
+    if (showSortBtn) {
+      ids.add('folder-sort-btn');
+    }
     if (showAddFolderBtn) {
       ids.add('folder-add-to-playlist-btn');
     }
@@ -1088,13 +1147,13 @@ export function FolderBrowserModal({
 
     const rows: string[][] = [];
     if (!loading && !isLocked && folderData) {
-      const dirIds = (folderData.directories || []).map((_, idx) => {
+      const dirIds = sortedDirectories.map((_, idx) => {
         const id = `folder-dir-${idx}`;
         ids.add(id);
         posMap.set(id, { section: 'dir', row: Math.floor(idx / GRID_COLS) });
         return id;
       });
-      const itemIds = (folderData.items || []).map((item, idx) => {
+      const itemIds = sortedItems.map((item, idx) => {
         const id = `folder-item-${item.id}`;
         ids.add(id);
         posMap.set(id, { section: 'item', row: Math.floor(idx / GRID_COLS) });
@@ -1116,13 +1175,22 @@ export function FolderBrowserModal({
     }
 
     return { validNodeIds: ids, contentRows: rows, nodeSectionRowMap: posMap };
-  }, [folderData, loading, isLocked, showPlayAllBtn, showAddFolderBtn]);
+  }, [
+    folderData,
+    sortedDirectories,
+    sortedItems,
+    loading,
+    isLocked,
+    showPlayAllBtn,
+    showSortBtn,
+    showAddFolderBtn,
+  ]);
 
   const nodeSectionRowMapRef = useRef(nodeSectionRowMap);
   nodeSectionRowMapRef.current = nodeSectionRowMap;
 
-  const dirList = (!loading && !isLocked && folderData?.directories) || [];
-  const itemList = (!loading && !isLocked && folderData?.items) || [];
+  const dirList = (!loading && !isLocked && sortedDirectories) || [];
+  const itemList = (!loading && !isLocked && sortedItems) || [];
   const imageList = (!loading && !isLocked && folderData?.images) || [];
   const targetPos = targetFocusId ? nodeSectionRowMap.get(targetFocusId) : undefined;
 
@@ -1376,10 +1444,11 @@ export function FolderBrowserModal({
   const closeBtnOrder = nextOrder++;
   const breadcrumbOrders = (folderData?.breadcrumbs || []).map(() => nextOrder++);
   const playAllBtnOrder = showPlayAllBtn ? nextOrder++ : undefined;
+  const sortBtnOrder = showSortBtn ? nextOrder++ : undefined;
   const addFolderBtnOrder = showAddFolderBtn ? nextOrder++ : undefined;
   const unlockBtnOrder = !loading && isLocked ? nextOrder++ : undefined;
-  const dirOrders = (folderData?.directories || []).map(() => nextOrder++);
-  const itemOrders = (folderData?.items || []).map(() => nextOrder++);
+  const dirOrders = sortedDirectories.map(() => nextOrder++);
+  const itemOrders = sortedItems.map(() => nextOrder++);
   const slideshowBtnOrder =
     folderData?.images && folderData.images.length > 0 ? nextOrder++ : undefined;
   const imageOrders = (folderData?.images || []).map(() => nextOrder++);
@@ -1470,7 +1539,7 @@ export function FolderBrowserModal({
             {title}
           </h2>
 
-          {(showPlayAllBtn || showAddFolderBtn) && (
+          {(showPlayAllBtn || showSortBtn || showAddFolderBtn) && (
             <div style={{ display: 'flex', alignItems: 'center' }}>
               {showPlayAllBtn && (
                 <PillButton
@@ -1480,13 +1549,12 @@ export function FolderBrowserModal({
                   variant="primary"
                   size="sm"
                   icon={<Play className="w-4 h-4 fill-current" />}
-                  marginRight="12px"
+                  marginRight={showSortBtn || showAddFolderBtn ? '12px' : '0px'}
                   onSelect={() => {
                     lastFocusedItemIdRef.current = 'play-folder-all-btn';
                     setFocusedIdRef.current?.('play-folder-all-btn');
-                    const items = folderData?.items || [];
-                    if (items.length === 0) return;
-                    const queue: PlaylistQueuePlayItem[] = items.map((item) => ({
+                    if (sortedItems.length === 0) return;
+                    const queue: PlaylistQueuePlayItem[] = sortedItems.map((item) => ({
                       id: item.id,
                       title: item.title,
                       subtitle: item.subtitle,
@@ -1501,6 +1569,29 @@ export function FolderBrowserModal({
                   }}
                 >
                   Play All
+                </PillButton>
+              )}
+
+              {showSortBtn && (
+                <PillButton
+                  id="folder-sort-btn"
+                  groupId="folder-browser-modal"
+                  order={sortBtnOrder}
+                  variant="secondary"
+                  size="sm"
+                  icon={<ArrowUpDown className="w-4 h-4" />}
+                  marginRight={showAddFolderBtn ? '12px' : '0px'}
+                  onSelect={() => {
+                    lastFocusedItemIdRef.current = 'folder-sort-btn';
+                    setFocusedIdRef.current?.('folder-sort-btn');
+                    setFolderSort((prev) => {
+                      const next = getNextFolderSort(prev);
+                      saveFolderSort(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Sort: {getFolderSortLabel(folderSort)}
                 </PillButton>
               )}
 
@@ -1769,7 +1860,7 @@ export function FolderBrowserModal({
         loading={loading}
         isLocked={isLocked}
         error={error}
-        folderData={folderData}
+        folderData={sortedFolderData}
         libraryId={libraryId}
         currentPath={currentPath}
         initialFocusItemId={initialFocusItemId}

@@ -3,6 +3,7 @@ import { FocusProvider } from './navigation/FocusContext';
 import { ApiClient } from './api/client';
 import { listProfiles, authenticatePin } from './api/auth';
 import { fetchMediaItem, MediaItemDetail } from './api/items';
+import { fetchLibraryFolders } from './api/folders';
 import { unlockLibrary } from './api/libraries';
 import {
   subscribeEvents,
@@ -32,6 +33,7 @@ import {
 } from './utils/playbackProgress';
 import { setItemWatchState, setBatchWatchState } from './api/playback';
 import { resetSavedSearchState } from './api/search';
+import { sortFolderItems } from './utils/folderSort';
 import { disarmBootErrorTrap } from './utils/bootTrap';
 import { exitTvApp } from './utils/tizenLifecycle';
 
@@ -96,6 +98,7 @@ export default function App() {
     viewState: { itemId: string; selectedSeason: number; lastFocusedId: string | null } | null;
   } | null>(null);
   const sessionProgressRef = useRef<Map<string, PlaybackProgressSnapshot>>(new Map());
+  const pendingFolderQueueRef = useRef<PlaylistQueuePlayItem[] | null>(null);
   const unauthorizedRedirectRef = useRef(false);
   const [isExitModalOpen, setIsExitModalOpen] = useState(false);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
@@ -319,7 +322,11 @@ export default function App() {
     setView('connect');
   };
 
-  const handleOpenDetail = async (itemId: number | string) => {
+  const handleOpenDetail = async (
+    itemId: number | string,
+    folderQueue?: PlaylistQueuePlayItem[]
+  ) => {
+    pendingFolderQueueRef.current = folderQueue && folderQueue.length > 1 ? folderQueue : null;
     try {
       const item = await fetchMediaItem(client, itemId);
       setActiveItem(item);
@@ -379,6 +386,16 @@ export default function App() {
         if (idx >= 0) {
           currentIndex = idx;
         }
+      }
+    }
+
+    if (!playlist && pendingFolderQueueRef.current && pendingFolderQueueRef.current.length > 1) {
+      const folderIdx = pendingFolderQueueRef.current.findIndex(
+        (p) => String(p.id) === String(itemId)
+      );
+      if (folderIdx >= 0) {
+        playlist = pendingFolderQueueRef.current;
+        currentIndex = folderIdx;
       }
     }
 
@@ -457,6 +474,72 @@ export default function App() {
   const handleEpisodeProgress = (snap: PlaybackProgressSnapshot) => {
     sessionProgressRef.current.set(String(snap.itemId), snap);
   };
+
+  useEffect(() => {
+    if (view !== 'player' || !playerItem || playerItem.playlist) return;
+    const targetId = playerItem.id;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const detail = await fetchMediaItem(client, targetId);
+        if (cancelled) return;
+
+        if (detail.episodes && detail.episodes.length > 1) {
+          const sorted = [...detail.episodes].sort((a, b) =>
+            a.season !== b.season ? a.season - b.season : a.episode - b.episode
+          );
+          const idx = sorted.findIndex((e) => String(e.id) === String(targetId));
+          if (idx >= 0) {
+            const playlist: PlaylistQueuePlayItem[] = sorted.map((e) => ({
+              id: e.id,
+              title: e.title,
+            }));
+            setPlayerItem((prev) =>
+              prev && String(prev.id) === String(targetId) && !prev.playlist
+                ? { ...prev, playlist, currentIndex: idx }
+                : prev
+            );
+            return;
+          }
+        }
+
+        const itemMediaType = detail.media_type ?? detail.card?.media_type;
+        if (
+          itemMediaType === 'episode' &&
+          detail.library_id &&
+          detail.folder_path !== undefined
+        ) {
+          const folder = await fetchLibraryFolders(client, detail.library_id, detail.folder_path);
+          if (cancelled) return;
+          const sortedItems = sortFolderItems(folder.items || [], 'name_asc');
+          if (sortedItems.length > 1) {
+            const idx = sortedItems.findIndex((it) => String(it.id) === String(targetId));
+            if (idx >= 0) {
+              const playlist: PlaylistQueuePlayItem[] = sortedItems.map((it) => ({
+                id: it.id,
+                title: it.title,
+                subtitle: it.subtitle,
+                posterUrl: it.poster_url,
+                mediaType: it.media_type,
+              }));
+              setPlayerItem((prev) =>
+                prev && String(prev.id) === String(targetId) && !prev.playlist
+                  ? { ...prev, playlist, currentIndex: idx }
+                  : prev
+              );
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: player still works without a sibling queue
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [view, playerItem?.id, playerItem?.playlist, client]);
 
   const handleExitPlayer = async (snapshot?: PlaybackProgressSnapshot) => {
     if (snapshot) {
@@ -714,6 +797,7 @@ export default function App() {
                   setFolderBrowserState((prev) => (prev ? { ...prev, path: nextPath } : prev))
                 }
                 onClose={() => {
+                  pendingFolderQueueRef.current = null;
                   setFolderBrowserState(null);
                   if (suspendedItemDetail) {
                     setActiveItem(suspendedItemDetail.item);
@@ -721,11 +805,11 @@ export default function App() {
                     setSuspendedItemDetail(null);
                   }
                 }}
-                onSelectItem={(itemId) => {
+                onSelectItem={(itemId, folderQueue) => {
                   setFolderBrowserState((prev) =>
                     prev ? { ...prev, lastItemId: itemId } : prev
                   );
-                  handleOpenDetail(itemId);
+                  handleOpenDetail(itemId, folderQueue);
                 }}
                 onSelectImage={(images, initialIndex) => {
                   setImageViewerState({ images, initialIndex, autoPlay: false });
