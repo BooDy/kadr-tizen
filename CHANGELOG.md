@@ -5,6 +5,24 @@ All notable changes to the Kadr Samsung Tizen TV client (`kadr-tizenos`) will be
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.3.0] - 2026-12-29
+
+### Added
+- **Kadr Server v0.8.0 Parity**:
+  - **1-Click Sign-In for PIN-less Profiles & Avatar Colors**: Standard profiles with `has_pin: false` sign in immediately without opening `PinPadModal`, and custom `#RRGGBB` `avatar_color` backgrounds are rendered on `ProfileSelectScreen`.
+  - **Unconfigured Server Guard (`setup_completed: false`)**: Displays a clear setup banner with the server URL on `ServerConnectScreen` if a fresh server hasn't finished initial setup yet.
+  - **`DenseList` Widget Support**: Added `DenseListWidget` and wired `type: 'dense_list'` into `WidgetRenderer` for compact list layouts with duration, rating, favorite heart, and progress indicators.
+  - **Catalog Grid Filtering & Sorting**: Added D-pad-focusable **Filter** (`All`, `Favorites`, `In Progress`) and **Sort** (`Default`, `Name (A–Z)`, `Name (Z–A)`, `Last Added`, `Release Year`, `Top Rated`) pills to `CatalogGridWidget`.
+  - **Multi-Provider Online Subtitles & Track Deletion**: Added `Server Default` language delegation, `OpenSubtitles` / `SubDL` provider and `SDH` badges, partial-provider warning banners, SubDL download forwarding, and 1-click deletion of downloaded/attached subtitle tracks in `SubtitleModal`.
+  - **Self-Service Profile Avatar Color**: Added **Profile Avatar Color** swatches under `Settings → Account & Privacy` wired to `PATCH /api/v1/users/me`.
+- **Cleaner Video Player Play/Pause Feedback & OSD Reveal**: Pausing or resuming now displays a brief center-screen translucent Play/Pause feedback badge without popping up the progress bar; pressing **Down** reveals the progress bar and OSD controls on demand.
+- **Hidden Locked Playlists**: Playlists whose items all reside in locked private libraries (`locked_item_count > 0 && visible_item_count === 0`) are now completely hidden (including their names) in `PlaylistsView` and `AddToPlaylistModal` until unlocked.
+
+### Fixed
+- **Private-Library HLS Seeking & Playback Diagnostics**: Sent `X-Kadr-Unlocked` and `X-Library-Unlock-Token` headers on `DELETE /api/v1/media/{id}/hls/sessions/{sessionId}`, `POST /api/v1/playback/errors`, and `POST /api/v1/playback/progress`, and awaited previous HLS session cleanup before probing the next seek transcode to eliminate `403`/`429` seek failures and missing Playback Diagnostics entries.
+- **Silent Direct Play Seek Snap-Back & Hung Seek Recovery**: Added post-seek snap-back detection (auto-switching to HLS at the target timestamp), 5s hung-seek timeout reporting in `TizenAvplayDriver`, and a 20s buffering watchdog for mid-file HLS seeks.
+- **Startup Black-Screen Stall Recovery**: Added a 3.5s `READY`-state `seekTo` watchdog in `TizenAvplayDriver` so AVPlay never stalls before `play()`, plus an 8s zero-progress black-screen watchdog in `PlayerScreen` that automatically recovers via fallback playback methods.
+
 ## [v1.2.0] - 2026-12-26
 
 ### Added
