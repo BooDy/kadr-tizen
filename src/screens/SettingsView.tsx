@@ -25,6 +25,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { ApiClient } from '../api/client';
+import { updateMyProfile } from '../api/auth';
 import type { DiscoveryResponse, UserRole } from '../types/kadr';
 import { APP_VERSION } from '../version';
 import {
@@ -108,6 +109,16 @@ const CATEGORIES: ReadonlyArray<CategoryDef> = [
     label: 'TV Diagnostics & About',
     subtitle: 'Hardware, ping & reset',
   },
+];
+
+const AVATAR_COLOR_SWATCHES: ReadonlyArray<{ id: string; label: string; value: string | null }> = [
+  { id: 'default', label: 'Default', value: null },
+  { id: 'ember', label: 'Ember', value: '#D43F15' },
+  { id: 'tangerine', label: 'Orange', value: '#FF6B00' },
+  { id: 'gold', label: 'Gold', value: '#FFB800' },
+  { id: 'emerald', label: 'Emerald', value: '#10B981' },
+  { id: 'sapphire', label: 'Blue', value: '#2563EB' },
+  { id: 'amethyst', label: 'Purple', value: '#7C3AED' },
 ];
 
 const AUDIO_LANGUAGE_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
@@ -665,6 +676,9 @@ export function SettingsView({
     client?.getUnlockTokens ? client.getUnlockTokens().length : 0
   );
   const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const [selectedAvatarColor, setSelectedAvatarColor] = useState<string | null>(null);
+  const [profileSaveStatus, setProfileSaveStatus] = useState<string | null>(null);
+  const [savingAvatarColor, setSavingAvatarColor] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [probeNonce, setProbeNonce] = useState<number>(0);
   const [probeState, setProbeState] = useState<ProbeState>({ status: 'idle' });
@@ -793,6 +807,13 @@ export function SettingsView({
             activeId: 'settings-change-server-btn',
           });
         }
+        const activeSwatch =
+          AVATAR_COLOR_SWATCHES.find((s) => s.value === selectedAvatarColor) ??
+          AVATAR_COLOR_SWATCHES[0];
+        rows.push({
+          ids: AVATAR_COLOR_SWATCHES.map((s) => `settings-avatar-color-${s.id}`),
+          activeId: `settings-avatar-color-${activeSwatch.id}`,
+        });
         return rows;
       }
       case 'diagnostics':
@@ -815,6 +836,7 @@ export function SettingsView({
     selectedSubtitleCode,
     subtitleSettings,
     hasSwitchServer,
+    selectedAvatarColor,
   ]);
 
   const activeCategoryRef = useRef(activeCategory);
@@ -959,6 +981,25 @@ export function SettingsView({
       handleUpdateSubtitleSetting('placement', placement);
     },
     [handleUpdateSubtitleSetting]
+  );
+
+  const handleSelectAvatarColor = useCallback(
+    async (color: string | null, label: string) => {
+      if (savingAvatarColor) return;
+      setSavingAvatarColor(true);
+      setProfileSaveStatus(null);
+      try {
+        await updateMyProfile(client, { avatar_color: color });
+        setSelectedAvatarColor(color);
+        setProfileSaveStatus(`Profile avatar color updated (${label}).`);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to update profile';
+        setProfileSaveStatus(msg);
+      } finally {
+        setSavingAvatarColor(false);
+      }
+    },
+    [client, savingAvatarColor]
   );
 
   const handleSwitchProfile = useCallback(() => onSwitchProfile?.(), [onSwitchProfile]);
@@ -1319,7 +1360,6 @@ export function SettingsView({
             <SettingCard
               title="Session & Switching"
               description="Switch between local user profiles or connect to a different Kadr server."
-              isLast
             >
               <div className="flex flex-col items-start">
                 <div className={hasSwitchServer ? 'mb-3' : ''}>
@@ -1343,6 +1383,38 @@ export function SettingsView({
                   </div>
                 )}
               </div>
+            </SettingCard>
+
+            <SettingCard
+              title="Profile Avatar Color"
+              description="Personalize your profile avatar color across all Kadr clients."
+              isLast
+            >
+              <div className="flex items-center flex-wrap">
+                {AVATAR_COLOR_SWATCHES.map((swatch, idx) => (
+                  <SettingPillButton
+                    key={swatch.id}
+                    id={`settings-avatar-color-${swatch.id}`}
+                    value={swatch.id}
+                    label={swatch.label}
+                    isSelected={selectedAvatarColor === swatch.value}
+                    order={40 + idx}
+                    marginClass="mr-3 mb-2"
+                    onSelectValue={() => {
+                      void handleSelectAvatarColor(swatch.value, swatch.label);
+                    }}
+                  />
+                ))}
+              </div>
+              {profileSaveStatus && (
+                <p
+                  data-testid="settings-profile-save-status"
+                  role="status"
+                  className="text-sm font-semibold text-[#ffb871] mt-3"
+                >
+                  {profileSaveStatus}
+                </p>
+              )}
             </SettingCard>
           </div>
         )}

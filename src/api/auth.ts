@@ -1,4 +1,38 @@
 import { ProfileCard, AuthResult } from '../types/kadr';
+import type { ApiClient } from './client';
+
+export interface UpdateMyProfilePayload {
+  username?: string;
+  avatar_color?: string | null;
+  current_pin?: string;
+  new_pin?: string;
+  clear_pin?: boolean;
+}
+
+export interface UpdateMyProfileResponse {
+  profile: ProfileCard;
+  token: string;
+  user: {
+    id: string;
+    username: string;
+    role: 'admin' | 'user';
+  };
+}
+
+export async function updateMyProfile(
+  client: ApiClient,
+  payload: UpdateMyProfilePayload
+): Promise<UpdateMyProfileResponse> {
+  const res = await client.fetch<UpdateMyProfileResponse>('/api/v1/users/me', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res?.token) {
+    client.setToken(res.token);
+  }
+  return res;
+}
 
 export async function listProfiles(serverUrl: string): Promise<ProfileCard[]> {
   const cleanUrl = serverUrl.replace(/\/+$/, '');

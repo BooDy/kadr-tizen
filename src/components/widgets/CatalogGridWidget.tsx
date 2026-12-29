@@ -9,6 +9,27 @@ import {
   VIRTUAL_GRID_ITEM_THRESHOLD,
 } from '../../utils/virtualWindow';
 import { TVCard } from '../tv/TVCard';
+import { PillButton } from '../tv/PillButton';
+import { ArrowUpDown, Filter } from 'lucide-react';
+import { compareNaturalStrings, sortFolderItems } from '../../utils/folderSort';
+
+type CatalogGridSort = 'default' | 'name_asc' | 'name_desc' | 'added_desc' | 'year_desc' | 'rating_desc';
+type CatalogGridFilter = 'all' | 'favorites' | 'in_progress';
+
+const CATALOG_SORT_OPTIONS: readonly { value: CatalogGridSort; label: string }[] = [
+  { value: 'default', label: 'Default' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'added_desc', label: 'Last Added' },
+  { value: 'year_desc', label: 'Release Year' },
+  { value: 'rating_desc', label: 'Top Rated' },
+];
+
+const CATALOG_FILTER_OPTIONS: readonly { value: CatalogGridFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'favorites', label: 'Favorites' },
+  { value: 'in_progress', label: 'In Progress' },
+];
 
 const GRID_ROW_HEIGHT_PX = 384;
 const GRID_ROW_SPACING_PX = 24;
@@ -38,8 +59,33 @@ export function CatalogGridWidget({
   onSelectItem,
   autoFocusFirstItem = false,
 }: CatalogGridProps) {
-  const items = widget.items || [];
+  const rawItems = widget.items || [];
   const columns = widget.columns || 6;
+
+  const [gridFilter, setGridFilter] = useState<CatalogGridFilter>('all');
+  const [gridSort, setGridSort] = useState<CatalogGridSort>('default');
+
+  const items = useMemo(() => {
+    let list = rawItems;
+    if (gridFilter === 'favorites') {
+      list = list.filter((it) => Boolean(it.is_favorite));
+    } else if (gridFilter === 'in_progress') {
+      list = list.filter(
+        (it) => typeof it.playback_progress === 'number' && it.playback_progress > 0 && it.playback_progress < 0.95
+      );
+    }
+
+    if (gridSort === 'default') return list;
+    if (gridSort === 'rating_desc') {
+      return [...list].sort((a, b) => {
+        const ra = a.rating ?? 0;
+        const rb = b.rating ?? 0;
+        if (rb !== ra) return rb - ra;
+        return compareNaturalStrings(a.title || '', b.title || '');
+      });
+    }
+    return sortFolderItems(list, gridSort);
+  }, [rawItems, gridFilter, gridSort]);
 
   const focusCtx = useContext(FocusContext);
   const focusedId = focusCtx?.focusedId ?? null;
@@ -436,10 +482,28 @@ export function CatalogGridWidget({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [items.length]);
 
-  if (items.length === 0) return null;
+  if (rawItems.length === 0) return null;
 
   const cleanServer = serverUrl.replace(/\/+$/, '');
   const visibleItems = win.isVirtualized ? items.slice(win.startIndex, win.endIndex) : items;
+  const activeFilterLabel =
+    CATALOG_FILTER_OPTIONS.find((o) => o.value === gridFilter)?.label ?? 'All';
+  const activeSortLabel =
+    CATALOG_SORT_OPTIONS.find((o) => o.value === gridSort)?.label ?? 'Default';
+
+  const cycleFilter = () => {
+    setGridFilter((prev) => {
+      const idx = CATALOG_FILTER_OPTIONS.findIndex((o) => o.value === prev);
+      return CATALOG_FILTER_OPTIONS[(idx + 1) % CATALOG_FILTER_OPTIONS.length].value;
+    });
+  };
+
+  const cycleSort = () => {
+    setGridSort((prev) => {
+      const idx = CATALOG_SORT_OPTIONS.findIndex((o) => o.value === prev);
+      return CATALOG_SORT_OPTIONS[(idx + 1) % CATALOG_SORT_OPTIONS.length].value;
+    });
+  };
 
   const handleWrapperClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
     const cardEl = (e.target as HTMLElement | null)?.closest?.('[id]') as HTMLElement | null;
@@ -474,14 +538,51 @@ export function CatalogGridWidget({
       onClickCapture={handleWrapperClickCapture}
       onFocusCapture={handleWrapperFocusCapture}
     >
-      <div className="flex justify-between items-baseline mb-4 px-2">
-        <h3 className="text-2xl font-bold text-[#F5E5E5]">{widget.title}</h3>
-        {widget.total_count !== undefined && (
-          <span className="text-[#5C3C3C] text-sm font-semibold">
-            {items.length} of {widget.total_count} items
-          </span>
+      <div className="flex justify-between items-center mb-4 px-2 flex-wrap">
+        <div className="flex items-baseline">
+          <h3 className="text-2xl font-bold text-[#F5E5E5]" style={{ marginRight: '16px' }}>
+            {widget.title}
+          </h3>
+          {widget.total_count !== undefined && (
+            <span className="text-[#8a6a6a] text-sm font-semibold">
+              {items.length} of {widget.total_count} items
+            </span>
+          )}
+        </div>
+        {rawItems.length > 1 && (
+          <div className="flex items-center">
+            <PillButton
+              id={`grid-filter-${widget.id}`}
+              groupId={`grid-controls-${widget.id}`}
+              order={1}
+              size="sm"
+              variant={gridFilter !== 'all' ? 'primary' : 'secondary'}
+              icon={<Filter className="w-4 h-4" />}
+              marginRight="12px"
+              onSelect={cycleFilter}
+            >
+              Filter: {activeFilterLabel}
+            </PillButton>
+            <PillButton
+              id={`grid-sort-${widget.id}`}
+              groupId={`grid-controls-${widget.id}`}
+              order={2}
+              size="sm"
+              variant={gridSort !== 'default' ? 'primary' : 'secondary'}
+              icon={<ArrowUpDown className="w-4 h-4" />}
+              marginRight="0px"
+              onSelect={cycleSort}
+            >
+              Sort: {activeSortLabel}
+            </PillButton>
+          </div>
         )}
       </div>
+      {items.length === 0 ? (
+        <div className="py-12 text-center text-[#8a6a6a] text-lg font-medium">
+          No items match the &ldquo;{activeFilterLabel}&rdquo; filter.
+        </div>
+      ) : (
       <div
         className="grid py-2 px-2"
         style={{
@@ -527,6 +628,7 @@ export function CatalogGridWidget({
           );
         })}
       </div>
+      )}
     </div>
   );
 }

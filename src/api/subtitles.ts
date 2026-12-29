@@ -66,3 +66,12 @@ export async function attachSubtitleFile(
     }
   );
 }
+
+export async function deleteSubtitleTrack(
+  client: ApiClient,
+  subtitleId: number | string
+): Promise<void> {
+  await client.fetch<void>(`/api/v1/subtitles/${encodeURIComponent(String(subtitleId))}`, {
+    method: 'DELETE',
+  });
+}

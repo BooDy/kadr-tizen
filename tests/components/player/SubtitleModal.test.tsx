@@ -163,7 +163,9 @@ describe('SubtitleModal', () => {
     fireEvent.click(screen.getByText('Search Online'));
 
     await waitFor(() => {
-      expect(screen.getByText('OpenSubtitles is not configured on the server.')).toBeInTheDocument();
+      expect(
+        screen.getByText('No online subtitle provider is configured on the server.')
+      ).toBeInTheDocument();
     });
   });
 

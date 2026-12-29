@@ -372,4 +372,45 @@ describe('PlaylistsView & PlaylistCoverMosaic', () => {
     });
     expect(onOpenPlaylist).toHaveBeenCalledWith('pl-remote-created');
   });
+
+  it('hides playlists and their names completely when all their items are locked', async () => {
+    const lockedOnlyPlaylist: PlaylistSummary = {
+      id: 'pl-locked-secret',
+      name: 'Secret Private Playlist',
+      description: 'Only private items',
+      owner_user_id: 'user-me',
+      owner_username: 'boody',
+      is_public: false,
+      is_editable: true,
+      visible_item_count: 0,
+      locked_item_count: 4,
+      total_duration_seconds: 0,
+      cover_poster_urls: [],
+      created_at: 1730000800,
+      updated_at: 1730001800,
+    };
+
+    vi.spyOn(playlistsApi, 'fetchPlaylists').mockResolvedValue([
+      lockedOnlyPlaylist,
+      sharedSingleCoverPlaylist,
+    ]);
+
+    render(
+      <FocusProvider>
+        <PlaylistsView
+          client={client}
+          serverUrl="http://localhost:8492"
+          currentUserId="user-me"
+          onOpenPlaylist={vi.fn()}
+        />
+      </FocusProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Family Favorites')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('Secret Private Playlist')).toBeNull();
+    expect(screen.queryByTestId('playlist-card-pl-locked-secret')).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { ScreenLayout } from '../../types/ast';
 import { HeroSpotlightWidget } from './HeroSpotlightWidget';
 import { CardCarouselWidget } from './CardCarouselWidget';
 import { CatalogGridWidget } from './CatalogGridWidget';
+import { DenseListWidget } from './DenseListWidget';
 
 export interface WidgetRendererProps {
   layout: ScreenLayout;
@@ -21,6 +22,7 @@ export function WidgetRenderer({
     if (w.type === 'hero_banner') return Boolean(w.data);
     if (w.type === 'carousel') return (w.items?.length ?? 0) > 0;
     if (w.type === 'grid') return (w.items?.length ?? 0) > 0;
+    if (w.type === 'dense_list') return (w.items?.length ?? 0) > 0;
     return false;
   })?.id;
 
@@ -52,6 +54,17 @@ export function WidgetRenderer({
         if (widget.type === 'grid') {
           return (
             <CatalogGridWidget
+              key={widget.id}
+              widget={widget}
+              serverUrl={serverUrl}
+              onSelectItem={onSelectItem}
+              autoFocusFirstItem={!hasHero && widget.id === firstRenderableWidgetId}
+            />
+          );
+        }
+        if (widget.type === 'dense_list') {
+          return (
+            <DenseListWidget
               key={widget.id}
               widget={widget}
               serverUrl={serverUrl}

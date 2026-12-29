@@ -18,6 +18,14 @@ export interface PlaylistSummary {
   contains_queried_item?: boolean;
 }
 
+/**
+ * Returns true when all items in the playlist belong to locked private libraries
+ * (i.e. there are locked items and zero visible items).
+ */
+export function isPlaylistLocked(playlist: PlaylistSummary): boolean {
+  return playlist.locked_item_count > 0 && playlist.visible_item_count === 0;
+}
+
 export interface PlaylistItemView {
   position: number;
   added_at: number;

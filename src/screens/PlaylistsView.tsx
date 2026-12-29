@@ -4,6 +4,7 @@ import { ApiClient } from '../api/client';
 import {
   fetchPlaylists,
   formatPlaylistDuration,
+  isPlaylistLocked,
   PlaylistSummary,
   PlaylistDetail,
 } from '../api/playlists';
@@ -256,17 +257,18 @@ export function PlaylistsView({
   }, [client, refreshKey]);
 
   const { myPlaylists, sharedPlaylists } = useMemo(() => {
+    const visiblePlaylists = playlists.filter((p) => !isPlaylistLocked(p));
     if (currentUserId) {
       return {
-        myPlaylists: playlists.filter((p) => p.owner_user_id === currentUserId),
-        sharedPlaylists: playlists.filter(
+        myPlaylists: visiblePlaylists.filter((p) => p.owner_user_id === currentUserId),
+        sharedPlaylists: visiblePlaylists.filter(
           (p) => p.owner_user_id !== currentUserId && p.is_public
         ),
       };
     }
     return {
-      myPlaylists: playlists.filter((p) => p.is_editable),
-      sharedPlaylists: playlists.filter((p) => !p.is_editable && p.is_public),
+      myPlaylists: visiblePlaylists.filter((p) => p.is_editable),
+      sharedPlaylists: visiblePlaylists.filter((p) => !p.is_editable && p.is_public),
     };
   }, [playlists, currentUserId]);
 

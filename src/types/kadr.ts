@@ -6,6 +6,8 @@ export interface ProfileCard {
   id: string;
   username: string;
   role: UserRole;
+  has_pin?: boolean;
+  avatar_color?: string | null;
 }
 
 export interface DiscoveryResponse {
@@ -23,6 +25,7 @@ export interface DiscoveredServer {
   url: string;
   name: string;
   server_id: string;
+  setup_completed?: boolean;
 }
 
 export interface AuthSuccess {

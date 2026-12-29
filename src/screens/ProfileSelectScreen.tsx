@@ -42,6 +42,10 @@ function ProfileItem({ profile, index, autoFocus, onSelect }: ProfileItemProps) 
 
   const gradient = AVATAR_GRADIENTS[index % AVATAR_GRADIENTS.length];
   const initials = (profile.username.slice(0, 2) || 'U').toUpperCase();
+  const safeAvatarColor =
+    typeof profile.avatar_color === 'string' && /^#[0-9a-fA-F]{6}$/.test(profile.avatar_color)
+      ? profile.avatar_color
+      : null;
 
   return (
     <div
@@ -60,7 +64,10 @@ function ProfileItem({ profile, index, autoFocus, onSelect }: ProfileItemProps) 
           isFocused ? 'scale-105' : ''
         }`}
       >
-        <div className="h-full w-full rounded-xl bg-[#2A0A0A] flex flex-col items-center justify-center overflow-hidden">
+        <div
+          className="h-full w-full rounded-xl bg-[#2A0A0A] flex flex-col items-center justify-center overflow-hidden"
+          style={safeAvatarColor ? { backgroundColor: safeAvatarColor } : undefined}
+        >
           <span className="text-4xl font-black uppercase tracking-wider text-[#F5E5E5]">
             {initials}
           </span>
@@ -109,6 +116,31 @@ export function ProfileSelectScreen({
   const [selectedUser, setSelectedUser] = useState<ProfileCard | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | undefined>();
   const [lockoutSecs, setLockoutSecs] = useState(0);
+  const [signingInUserId, setSigningInUserId] = useState<string | null>(null);
+
+  const handleSelectProfile = async (profile: ProfileCard) => {
+    if (signingInUserId) return;
+    setErrorMsg(undefined);
+    setLockoutSecs(0);
+
+    // Standard profiles with has_pin === false support 1-click sign-in without a PIN pad
+    if (profile.has_pin === false) {
+      setSigningInUserId(profile.id);
+      try {
+        const res = await onLogin(profile.id, '');
+        if (!res.success) {
+          setErrorMsg(res.error || 'PIN required');
+          if (res.lockedOutSecs) setLockoutSecs(res.lockedOutSecs);
+          setSelectedUser(profile);
+        }
+      } finally {
+        setSigningInUserId(null);
+      }
+      return;
+    }
+
+    setSelectedUser(profile);
+  };
 
   const handlePinSubmit = async (pin: string) => {
     if (!selectedUser) return;
@@ -179,9 +211,7 @@ export function ProfileSelectScreen({
             index={idx}
             autoFocus={idx === 0}
             onSelect={() => {
-              setErrorMsg(undefined);
-              setLockoutSecs(0);
-              setSelectedUser(profile);
+              void handleSelectProfile(profile);
             }}
           />
         ))}

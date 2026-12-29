@@ -25,7 +25,8 @@ export function sanitizeDiagnosticText(input: string): string {
 export async function reportPlaybackError(
   serverUrl: string,
   token: string,
-  report: PlaybackErrorReport
+  report: PlaybackErrorReport,
+  unlockTokens?: string[]
 ): Promise<void> {
   if (!serverUrl || !token || typeof fetch !== 'function') return;
   const cleanUrl = serverUrl.replace(/\/+$/, '');
@@ -34,13 +35,18 @@ export async function reportPlaybackError(
     message: sanitizeDiagnosticText(report.message),
     details: report.details ? sanitizeDiagnosticText(report.details) : undefined,
   };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  if (unlockTokens && unlockTokens.length > 0) {
+    headers['X-Kadr-Unlocked'] = unlockTokens.join(',');
+    headers['X-Library-Unlock-Token'] = unlockTokens[0];
+  }
   try {
     await fetch(`${cleanUrl}/api/v1/playback/errors`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers,
       body: JSON.stringify(sanitized),
     }).catch(() => {});
   } catch {
@@ -53,15 +59,21 @@ export async function reportPlaybackProgress(
   token: string,
   itemId: number | string,
   positionMs: number,
-  isPaused: boolean
+  isPaused: boolean,
+  unlockTokens?: string[]
 ): Promise<void> {
   const cleanUrl = serverUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  if (unlockTokens && unlockTokens.length > 0) {
+    headers['X-Kadr-Unlocked'] = unlockTokens.join(',');
+    headers['X-Library-Unlock-Token'] = unlockTokens[0];
+  }
   await fetch(`${cleanUrl}/api/v1/playback/progress`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    headers,
     body: JSON.stringify({
       item_id: itemId,
       position_ms: positionMs,

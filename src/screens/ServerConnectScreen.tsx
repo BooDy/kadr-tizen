@@ -37,6 +37,10 @@ export function ServerConnectScreen({ onServerSelected, onRequestExit }: ServerC
   const [servers, setServers] = useState<DiscoveredServer[]>([]);
   const [manualIp, setManualIp] = useState('192.168.1.');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [setupRequiredServer, setSetupRequiredServer] = useState<{
+    url: string;
+    name: string;
+  } | null>(null);
 
   const { activeTrap, getActiveTrap } = useFocusContext();
   const activeTrapRef = useRef(activeTrap);
@@ -55,13 +59,18 @@ export function ServerConnectScreen({ onServerSelected, onRequestExit }: ServerC
   const runDiscovery = async (isCancelled?: () => boolean) => {
     setScanning(true);
     setErrorMsg(null);
+    setSetupRequiredServer(null);
     try {
       const found = await discoverLocalServers();
       if (typeof isCancelled === 'function' && isCancelled()) return;
       setServers(found);
       setScanning(false);
       if (found.length === 1) {
-        onServerSelected(found[0].url, found[0].name);
+        if (found[0].setup_completed === false) {
+          setSetupRequiredServer({ url: found[0].url, name: found[0].name });
+        } else {
+          onServerSelected(found[0].url, found[0].name);
+        }
       }
     } catch {
       if (typeof isCancelled === 'function' && isCancelled()) return;
@@ -131,10 +140,15 @@ export function ServerConnectScreen({ onServerSelected, onRequestExit }: ServerC
 
   const handleManualConnect = async () => {
     setErrorMsg(null);
+    setSetupRequiredServer(null);
     const url = formatServerUrl(manualIp);
     const verified = await verifyServer(url);
     if (verified) {
-      onServerSelected(url, verified.name);
+      if (verified.setup_completed === false) {
+        setSetupRequiredServer({ url, name: verified.name });
+      } else {
+        onServerSelected(url, verified.name);
+      }
     } else {
       setErrorMsg('Could not reach Kadr server at this IP/port.');
     }
@@ -153,6 +167,22 @@ export function ServerConnectScreen({ onServerSelected, onRequestExit }: ServerC
         <h1 className="text-5xl font-black text-[#F5E5E5]">Connect to Kadr</h1>
       </div>
 
+      {setupRequiredServer && (
+        <div
+          data-testid="setup-required-banner"
+          role="alert"
+          className="mb-6 max-w-2xl px-6 py-4 rounded-2xl bg-[#FFB800]/15 border border-[#FFB800]/40 text-center"
+        >
+          <p className="text-xl font-bold text-[#FFB800] mb-1">
+            Server Setup Required ({setupRequiredServer.name})
+          </p>
+          <p className="text-base text-[#F5E5E5]/90">
+            Open <span className="font-mono text-[#FFB800]">{setupRequiredServer.url}</span> in a
+            browser to finish initial setup and create an admin account, then retry connecting.
+          </p>
+        </div>
+      )}
+
       {scanning ? (
         <div className="flex flex-col items-center my-12">
           <Wifi className="w-16 h-16 text-[#FF6B00] animate-pulse mb-4" />
@@ -168,8 +198,15 @@ export function ServerConnectScreen({ onServerSelected, onRequestExit }: ServerC
                 id={`server-${s.server_id}`}
                 groupId="servers"
                 title={s.name}
-                subtitle={s.url}
-                onSelect={() => onServerSelected(s.url, s.name)}
+                subtitle={s.setup_completed === false ? `${s.url} • Setup Required` : s.url}
+                onSelect={() => {
+                  if (s.setup_completed === false) {
+                    setSetupRequiredServer({ url: s.url, name: s.name });
+                  } else {
+                    setSetupRequiredServer(null);
+                    onServerSelected(s.url, s.name);
+                  }
+                }}
                 autoFocus={idx === 0}
                 className="mr-6 last:mr-0"
               />

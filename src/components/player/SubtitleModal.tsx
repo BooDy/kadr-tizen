@@ -14,12 +14,14 @@ import {
   Folder,
   FileText,
   ArrowUp,
+  Trash2,
 } from 'lucide-react';
 import { SubtitleTrack } from '../../types/kadr';
 import { ApiClient } from '../../api/client';
 import {
   attachSubtitleFile,
   browseItemSubtitleFiles,
+  deleteSubtitleTrack,
   type SubtitleBrowseResponse,
 } from '../../api/subtitles';
 import { TVKeys } from '../../navigation/keys';
@@ -45,6 +47,7 @@ export interface SubtitleModalProps {
   selectedSubtitleId: number | null;
   onSelectSubtitle: (id: number | null) => void;
   onSubtitleDownloaded?: (track: SubtitleTrack) => void;
+  onSubtitleDeleted?: (subtitleId: number) => void;
   /** Current subtitle appearance. The Appearance tab is only shown when `onChangeSettings` is provided. */
   settings?: SubtitleSettings;
   onChangeSettings?: (settings: SubtitleSettings) => void;
@@ -64,13 +67,21 @@ export interface SubtitleModalProps {
 }
 
 const LANGUAGES = [
+  { code: 'all', name: 'Server Default' },
   { code: 'eng', name: 'English' },
   { code: 'ara', name: 'Arabic' },
   { code: 'fre', name: 'French' },
   { code: 'spa', name: 'Spanish' },
   { code: 'ger', name: 'German' },
-  { code: 'all', name: 'All Languages' },
 ];
+
+function formatProviderBadge(provider?: string): string | null {
+  if (!provider) return null;
+  const p = provider.toLowerCase();
+  if (p === 'opensubtitles') return 'OpenSubtitles';
+  if (p === 'subdl') return 'SubDL';
+  return provider;
+}
 
 interface SubModalButtonProps {
   id: string;
@@ -147,6 +158,7 @@ export function SubtitleModal({
   selectedSubtitleId,
   onSelectSubtitle,
   onSubtitleDownloaded,
+  onSubtitleDeleted,
   settings,
   onChangeSettings,
   delayMs = 0,
@@ -162,6 +174,9 @@ export function SubtitleModal({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchWarnings, setSearchWarnings] = useState<string[]>([]);
+  const [deletingTrackId, setDeletingTrackId] = useState<number | null>(null);
+  const [trackActionError, setTrackActionError] = useState<string | null>(null);
   const [browseData, setBrowseData] = useState<SubtitleBrowseResponse | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
@@ -337,17 +352,21 @@ export function SubtitleModal({
     setSelectedLang(langCode);
     setIsSearching(true);
     setSearchError(null);
+    setSearchWarnings([]);
     setSearchResults([]);
 
     try {
       const queryParam = langCode === 'all' ? '' : `?languages=${langCode}`;
-      const res = await apiClient.fetch<{ configured: boolean; matches: any[] }>(
-        `/api/v1/subtitles/${itemId}/search${queryParam}`
-      );
+      const res = await apiClient.fetch<{
+        configured: boolean;
+        matches: any[];
+        warnings?: string[];
+      }>(`/api/v1/subtitles/${itemId}/search${queryParam}`);
       if (!res || !res.configured) {
-        setSearchError('OpenSubtitles is not configured on the server.');
+        setSearchError('No online subtitle provider is configured on the server.');
       } else {
         setSearchResults(res.matches || []);
+        setSearchWarnings(Array.isArray(res.warnings) ? res.warnings : []);
       }
     } catch (err: any) {
       setSearchError(err?.message || 'Failed to search online subtitles.');
@@ -369,6 +388,8 @@ export function SubtitleModal({
             language: match.language,
             title: match.title || match.file_name || `Subtitle ${match.file_id}`,
             is_forced: match.hearing_impaired || false,
+            ...(match.provider ? { provider: match.provider } : {}),
+            ...(match.download_url ? { download_url: match.download_url } : {}),
           }),
         }
       );
@@ -379,6 +400,20 @@ export function SubtitleModal({
       setSearchError(err?.message || 'Failed to download subtitle track.');
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  const handleDeleteTrack = async (trackId: number) => {
+    if (deletingTrackId !== null) return;
+    setDeletingTrackId(trackId);
+    setTrackActionError(null);
+    try {
+      await deleteSubtitleTrack(apiClient, trackId);
+      onSubtitleDeleted?.(trackId);
+    } catch (err: any) {
+      setTrackActionError(err?.message || 'Failed to delete subtitle track.');
+    } finally {
+      setDeletingTrackId(null);
     }
   };
 
@@ -784,6 +819,11 @@ export function SubtitleModal({
             </div>
           ) : activeTab === 'tracks' ? (
             <div className="space-y-3">
+              {trackActionError && (
+                <div className="p-3 bg-red-900/30 border border-red-500/50 rounded-xl text-red-200 text-sm mb-3">
+                  {trackActionError}
+                </div>
+              )}
               {/* Off Track */}
               <SubModalButton
                 id="sub-track-off"
@@ -808,43 +848,66 @@ export function SubtitleModal({
                 const isSelected = selectedSubtitleId === track.id;
                 const trackLabel = formatSubtitleTrackLabel(track);
                 const isEmbedded = track.source === 'embedded';
+                const canDelete =
+                  Boolean(onSubtitleDeleted) &&
+                  (track.source === 'downloaded' || track.source === 'manual');
                 return (
-                  <SubModalButton
-                    key={track.id}
-                    id={`sub-track-${track.id}`}
-                    order={11 + idx}
-                    data-testid={`subtitle-option-${track.id}`}
-                    variant={isSelected ? 'primary' : 'secondary'}
-                    onClick={() => {
-                      onSelectSubtitle(track.id);
-                      onClose();
-                    }}
-                    className={`w-full !flex !items-center !justify-between !px-6 !py-4 !rounded-2xl font-bold !text-lg border transition cursor-pointer text-left ${
-                      isSelected
-                        ? '!bg-[#FF6B00]/20 !border-[#FF6B00] !text-[#FF6B00]'
-                        : '!bg-[#3B1111]/60 !border-[rgba(245,229,229,0.08)] !text-[#F5E5E5] hover:!bg-[#3B1111]'
-                    }`}
-                  >
-                    <div className="flex items-center">
-                      <span>{trackLabel}</span>
-                      {isEmbedded && (
-                        <span className="ml-2 text-xs px-2 py-0.5 rounded bg-white/10 text-[#F5E5E5]/80">
-                          Embedded
-                        </span>
-                      )}
-                      {track.is_forced && (
-                        <span className="ml-2 text-xs px-2 py-0.5 rounded bg-[#D43F15]/25 text-[#FF6B00]">
-                          Forced
-                        </span>
-                      )}
-                      {track.is_default && (
-                        <span className="ml-2 text-xs px-2 py-0.5 rounded bg-[#FFB800]/20 text-[#FFB800]">
-                          Default
-                        </span>
-                      )}
-                    </div>
-                    {isSelected && <Check className="w-6 h-6" />}
-                  </SubModalButton>
+                  <div key={track.id} className="flex items-center">
+                    <SubModalButton
+                      id={`sub-track-${track.id}`}
+                      order={11 + idx * 2}
+                      data-testid={`subtitle-option-${track.id}`}
+                      variant={isSelected ? 'primary' : 'secondary'}
+                      onClick={() => {
+                        onSelectSubtitle(track.id);
+                        onClose();
+                      }}
+                      className={`flex-1 !flex !items-center !justify-between !px-6 !py-4 !rounded-2xl font-bold !text-lg border transition cursor-pointer text-left ${
+                        isSelected
+                          ? '!bg-[#FF6B00]/20 !border-[#FF6B00] !text-[#FF6B00]'
+                          : '!bg-[#3B1111]/60 !border-[rgba(245,229,229,0.08)] !text-[#F5E5E5] hover:!bg-[#3B1111]'
+                      }`}
+                    >
+                      <div className="flex items-center">
+                        <span>{trackLabel}</span>
+                        {isEmbedded && (
+                          <span className="ml-2 text-xs px-2 py-0.5 rounded bg-white/10 text-[#F5E5E5]/80">
+                            Embedded
+                          </span>
+                        )}
+                        {track.is_forced && (
+                          <span className="ml-2 text-xs px-2 py-0.5 rounded bg-[#D43F15]/25 text-[#FF6B00]">
+                            Forced
+                          </span>
+                        )}
+                        {track.is_default && (
+                          <span className="ml-2 text-xs px-2 py-0.5 rounded bg-[#FFB800]/20 text-[#FFB800]">
+                            Default
+                          </span>
+                        )}
+                      </div>
+                      {isSelected && <Check className="w-6 h-6" />}
+                    </SubModalButton>
+                    {canDelete && (
+                      <SubModalButton
+                        id={`sub-delete-${track.id}`}
+                        order={12 + idx * 2}
+                        data-testid={`subtitle-delete-${track.id}`}
+                        aria-label={`Delete subtitle ${trackLabel}`}
+                        variant="danger"
+                        disabled={deletingTrackId === track.id}
+                        onClick={() => handleDeleteTrack(track.id)}
+                        className="!px-4 !py-4 !rounded-2xl !bg-[#3B1111]/80 !border !border-red-500/30 !text-red-300 hover:!bg-red-900/40 shrink-0"
+                        style={{ marginLeft: '10px' }}
+                      >
+                        {deletingTrackId === track.id ? (
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-5 h-5" />
+                        )}
+                      </SubModalButton>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -876,7 +939,16 @@ export function SubtitleModal({
               {isSearching && (
                 <div className="flex flex-col items-center justify-center py-16 text-[#F5E5E5]/70">
                   <Loader2 className="w-10 h-10 animate-spin text-[#FF6B00] mb-4" />
-                  <p className="text-lg font-bold">Searching OpenSubtitles...</p>
+                  <p className="text-lg font-bold">Searching online subtitle providers...</p>
+                </div>
+              )}
+
+              {searchWarnings.length > 0 && (
+                <div
+                  data-testid="subtitle-search-warnings"
+                  className="p-3 bg-[#FFB800]/15 border border-[#FFB800]/40 rounded-2xl text-[#FFB800] text-sm mb-4"
+                >
+                  {searchWarnings.join(' • ')}
                 </div>
               )}
 
@@ -893,14 +965,36 @@ export function SubtitleModal({
               )}
 
               <div className="space-y-3">
-                {searchResults.map((match, idx) => (
+                {searchResults.map((match, idx) => {
+                  const providerLabel = formatProviderBadge(match.provider);
+                  return (
                   <div
-                    key={match.file_id}
+                    key={`${match.provider || 'os'}-${match.file_id}`}
                     className="flex items-center justify-between p-4 bg-[#3B1111]/70 border border-[rgba(245,229,229,0.08)] rounded-2xl"
                   >
                     <div className="flex-1 min-w-0 mr-4">
-                      <div className="text-base font-bold text-[#F5E5E5] truncate">
-                        {match.title || match.file_name || `Subtitle ${match.file_id}`}
+                      <div className="flex items-center min-w-0">
+                        <span className="text-base font-bold text-[#F5E5E5] truncate">
+                          {match.title || match.file_name || `Subtitle ${match.file_id}`}
+                        </span>
+                        {providerLabel && (
+                          <span
+                            data-testid={`subtitle-provider-${match.file_id}`}
+                            className="shrink-0 text-xs font-bold px-2 py-0.5 rounded bg-[#FF6B00]/20 text-[#FFB800] border border-[#FF6B00]/40"
+                            style={{ marginLeft: '8px' }}
+                          >
+                            {providerLabel}
+                          </span>
+                        )}
+                        {match.hearing_impaired && (
+                          <span
+                            data-testid={`subtitle-sdh-${match.file_id}`}
+                            className="shrink-0 text-xs font-bold px-2 py-0.5 rounded bg-white/15 text-[#F5E5E5]"
+                            style={{ marginLeft: '6px' }}
+                          >
+                            SDH
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center text-xs text-[#F5E5E5]/60 mt-1">
                         <span className="uppercase font-bold text-[#FFB800] mr-3">{match.language}</span>
@@ -926,7 +1020,8 @@ export function SubtitleModal({
                       <span>Download & Activate</span>
                     </SubModalButton>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

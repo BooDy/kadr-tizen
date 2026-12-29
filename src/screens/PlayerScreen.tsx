@@ -68,7 +68,18 @@ import {
 } from '../player/subtitleSettings';
 import { loadPlaybackSettings } from '../player/playbackSettings';
 import { TVButton } from '../components/tv/TVButton';
-import { AlertTriangle, RotateCcw, MonitorPlay, ArrowLeft, FastForward, Rewind, Layers, Info } from 'lucide-react';
+import {
+  AlertTriangle,
+  RotateCcw,
+  MonitorPlay,
+  ArrowLeft,
+  FastForward,
+  Rewind,
+  Layers,
+  Info,
+  Play,
+  Pause,
+} from 'lucide-react';
 import { getAuthenticatedImageUrl } from '../utils/imageUrl';
 import { PlaybackProgressSnapshot } from '../utils/playbackProgress';
 import { setTvScreenSaver } from '../utils/tizenLifecycle';
@@ -285,6 +296,8 @@ export function PlayerScreen({
   const [showOSD, setShowOSD] = useState(true);
   const showOSDRef = useRef(showOSD);
   showOSDRef.current = showOSD;
+  const [playbackFeedback, setPlaybackFeedback] = useState<'play' | 'pause' | null>(null);
+  const playbackFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hasStartedPlaybackRef = useRef(false);
   const osdDismissedByUserRef = useRef(false);
@@ -1121,13 +1134,30 @@ export function PlayerScreen({
     [buildAndFlushSnapshot]
   );
 
+  const triggerPlaybackFeedback = useCallback((kind: 'play' | 'pause') => {
+    setPlaybackFeedback(kind);
+    if (playbackFeedbackTimerRef.current) {
+      clearTimeout(playbackFeedbackTimerRef.current);
+    }
+    playbackFeedbackTimerRef.current = setTimeout(() => {
+      setPlaybackFeedback(null);
+      playbackFeedbackTimerRef.current = null;
+    }, 1200);
+  }, []);
+
   const handleTogglePlayPause = useCallback(() => {
     if (playerStateRef.current === 'playing') {
       driverRef.current?.pause();
+      if (!isAudioModeRef.current) {
+        triggerPlaybackFeedback('pause');
+      }
     } else {
       driverRef.current?.play();
+      if (!isAudioModeRef.current) {
+        triggerPlaybackFeedback('play');
+      }
     }
-  }, []);
+  }, [triggerPlaybackFeedback]);
 
   const restartCurrentTrackFromZero = useCallback(() => {
     if (seekDebounceTimerRef.current) {
@@ -1460,6 +1490,7 @@ export function PlayerScreen({
   const seekDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const seekDirectionRef = useRef<'forward' | 'backward' | null>(null);
   const targetSeekMsRef = useRef<number | null>(null);
+  const preSeekPosMsRef = useRef<number | null>(null);
   const seekLockUntilMsRef = useRef<number>(0);
   const consecutiveFfCountRef = useRef(0);
   const consecutiveRewCountRef = useRef(0);
@@ -1469,6 +1500,7 @@ export function PlayerScreen({
   // Set when an HLS seek restarts the stream so the old picture can keep playing until the new one is ready
   const seamlessSwapRef = useRef(false);
   const retiringDriverRef = useRef<{ release: () => void } | null>(null);
+  const pendingHlsCleanupRef = useRef<Promise<void> | null>(null);
 
   const applySeek = useCallback((deltaMs: number, direction: 'forward' | 'backward', stepLabel: string) => {
     resetOsdTimer();
@@ -1476,6 +1508,9 @@ export function PlayerScreen({
       return;
     }
     const current = positionMsRef.current;
+    if (seekDebounceTimerRef.current === null && targetSeekMsRef.current === null) {
+      preSeekPosMsRef.current = current;
+    }
     const dur = durationMsRef.current > 0 ? durationMsRef.current : Infinity;
     const targetMs = Math.max(0, Math.min(dur, current + deltaMs));
     positionMsRef.current = targetMs;
@@ -1515,7 +1550,7 @@ export function PlayerScreen({
         setReloadKey((k) => k + 1);
       } else {
         driverRef.current?.seekTo(targetMs, () => {
-          seekLockUntilMsRef.current = Math.min(seekLockUntilMsRef.current, Date.now() + 500);
+          seekLockUntilMsRef.current = Math.min(seekLockUntilMsRef.current, Date.now() + 1200);
         });
       }
     };
@@ -1650,13 +1685,17 @@ export function PlayerScreen({
         seekDebounceTimerRef.current = null;
         commitPendingSeekRef.current = null;
       }
+      if (playbackFeedbackTimerRef.current) {
+        clearTimeout(playbackFeedbackTimerRef.current);
+        playbackFeedbackTimerRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
     const isStateTransition = prevPlayerStateRef.current !== playerState;
     prevPlayerStateRef.current = playerState;
-    if (isStateTransition && (playerState === 'paused' || playerState === 'ended')) {
+    if (isStateTransition && playerState === 'ended') {
       osdDismissedByUserRef.current = false;
     }
 
@@ -1672,6 +1711,9 @@ export function PlayerScreen({
         setOsdFocusedItem('progress');
         osdFocusedItemRef.current = 'progress';
       }, 4000);
+    } else if (playerState === 'paused') {
+      // Do not pop up the progress bar on pause; if the user already opened the OSD via Down, keep it open while paused.
+      if (osdTimerRef.current) clearTimeout(osdTimerRef.current);
     } else {
       if (!osdDismissedByUserRef.current) {
         setShowOSD(true);
@@ -1761,6 +1803,14 @@ export function PlayerScreen({
     triedMethodsRef.current.add(playbackMethodKey(currentMethod));
 
     let hasPlayedCurrentStream = false;
+    let hasReceivedPlaybackProgress = false;
+    let blackScreenWatchdog: ReturnType<typeof setTimeout> | null = null;
+    const clearBlackScreenWatchdog = () => {
+      if (blackScreenWatchdog !== null) {
+        clearTimeout(blackScreenWatchdog);
+        blackScreenWatchdog = null;
+      }
+    };
     let fallbackTriggered = false;
 
     const driver = createPlayerDriver(effectiveForceHtml5 || isAudioMode);
@@ -1866,22 +1916,47 @@ export function PlayerScreen({
       };
 
       try {
-        void reportPlaybackError(serverUrl, token, payload);
+        const unlockTokens = apiClient.getUnlockTokens ? apiClient.getUnlockTokens() : [];
+        if (unlockTokens.length > 0) {
+          void reportPlaybackError(serverUrl, token, payload, unlockTokens);
+        } else {
+          void reportPlaybackError(serverUrl, token, payload);
+        }
       } catch {
         // Guard against partial module mocks in tests or synchronous telemetry errors
       }
     };
 
     // Releases the server-side ffmpeg transcode for an HLS session we no longer need
-    const deleteHlsSession = (sessionId: string) => {
-      if (typeof fetch !== 'function') return;
+    const deleteHlsSession = (sessionId: string): Promise<void> => {
+      if (typeof fetch !== 'function') return Promise.resolve();
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+      const unlockTokens = apiClient.getUnlockTokens ? apiClient.getUnlockTokens() : [];
+      if (unlockTokens.length > 0) {
+        headers['X-Kadr-Unlocked'] = unlockTokens.join(',');
+        headers['X-Library-Unlock-Token'] = unlockTokens[0];
+      }
       try {
-        fetch(`${cleanServerUrl}/api/v1/media/${itemId}/hls/sessions/${sessionId}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        }).catch(() => {});
+        const p = Promise.resolve(
+          fetch(`${cleanServerUrl}/api/v1/media/${itemId}/hls/sessions/${sessionId}`, {
+            method: 'DELETE',
+            headers: Object.keys(headers).length > 0 ? headers : undefined,
+          })
+        )
+          .then(() => {})
+          .catch(() => {});
+        pendingHlsCleanupRef.current = p;
+        p.finally(() => {
+          if (pendingHlsCleanupRef.current === p) {
+            pendingHlsCleanupRef.current = null;
+          }
+        });
+        return p;
       } catch {
-        // Ignored
+        return Promise.resolve();
       }
     };
     const extractHlsSessionId = (playlistText: string): string | null => {
@@ -1962,6 +2037,9 @@ export function PlayerScreen({
       return true;
     };
 
+    const watchdogMs =
+      isHls && streamStartOffsetMs > 0 && targetSeekMsRef.current !== null ? 20000 : 10000;
+    const watchdogLabel = `${Math.round(watchdogMs / 1000)}s`;
     const bufferWatchdog = setTimeout(() => {
       if (
         !fallbackTriggered &&
@@ -1969,29 +2047,31 @@ export function PlayerScreen({
         !isDocumentHiddenRef.current &&
         !(playerStateRef.current === 'paused' && !pauseAfterRestoreRef.current)
       ) {
-        console.error('[PlayerScreen] 10s buffering timeout fired');
+        console.error(`[PlayerScreen] ${watchdogLabel} buffering timeout fired`);
         driver.destroy();
-        if (tryNextPlaybackMethod({ reason: 'Buffering timeout after 10s' })) {
+        if (tryNextPlaybackMethod({ reason: `Buffering timeout after ${watchdogLabel}` })) {
           return;
         }
         emitPlaybackIssue({
           severity: 'error',
           errorCode: 'BUFFER_WATCHDOG_TIMEOUT',
-          message: 'Buffering timeout after 10s',
+          message: `Buffering timeout after ${watchdogLabel}`,
         });
         setPlayerState('error');
         playerStateRef.current = 'error';
         setPlaybackError({
-          message: 'Buffering timeout after 10s. The stream may contain an unsupported codec (e.g. DTS audio or AV1 video) or network stalls.',
+          message: `Buffering timeout after ${watchdogLabel}. The stream may contain an unsupported codec (e.g. DTS audio or AV1 video) or network stalls.`,
           streamUrl,
           driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
         });
       }
-    }, 10000);
+    }, watchdogMs);
 
     driver.onTimeUpdate((pos, dur) => {
       if (!isMounted || driverRef.current !== driver) return;
       if (pos > 0) {
+        hasReceivedPlaybackProgress = true;
+        clearBlackScreenWatchdog();
         hasStartedPlaybackRef.current = true;
         hasPlayedCurrentStream = true;
         clearTimeout(bufferWatchdog);
@@ -2019,8 +2099,52 @@ export function PlayerScreen({
           return;
         }
 
+        const preSeekPos = preSeekPosMsRef.current;
         targetSeekMsRef.current = null;
         seekDirectionRef.current = null;
+        preSeekPosMsRef.current = null;
+
+        if (!isHls && isStale) {
+          const snappedToStart = target >= 15000 && effectivePos < 5000;
+          const stuckAtPreSeek =
+            preSeekPos !== null &&
+            Math.abs(target - preSeekPos) >= 15000 &&
+            Math.abs(effectivePos - preSeekPos) < 5000;
+          if (snappedToStart || stuckAtPreSeek) {
+            const canSwitchToHls =
+              !hlsTranscodeFailedRef.current &&
+              !canBypassHlsForAudioLessVideo(
+                technicalInfoRef.current ?? technical,
+                effectiveForceHtml5 || isBrowserEnv
+              );
+            const snapDetail = snappedToStart
+              ? `Direct Play seek to ${Math.floor(target / 1000)}s snapped back to ${Math.floor(effectivePos / 1000)}s`
+              : `Direct Play seek to ${Math.floor(target / 1000)}s stayed at ${Math.floor(effectivePos / 1000)}s`;
+
+            if (canSwitchToHls) {
+              emitPlaybackIssue({
+                severity: 'warning',
+                errorCode: 'DIRECT_SEEK_SNAPBACK_HLS_FALLBACK',
+                overrideStage: 'seek',
+                overrideTargetMs: target,
+                message: `${snapDetail}; switching to HLS`,
+              });
+              hlsSeekOffsetMsRef.current = target;
+              setUseHls(true);
+              setHlsSeekOffsetMs(target);
+              setReloadKey((k) => k + 1);
+              return;
+            }
+
+            emitPlaybackIssue({
+              severity: 'error',
+              errorCode: 'DIRECT_SEEK_SNAPBACK',
+              overrideStage: 'seek',
+              overrideTargetMs: target,
+              message: snapDetail,
+            });
+          }
+        }
       }
 
       setPositionMs(effectivePos);
@@ -2057,6 +2181,44 @@ export function PlayerScreen({
         restoreResumeMsRef.current = null;
         hasPlayedCurrentStream = true;
         clearTimeout(bufferWatchdog);
+        if (!isAudioMode && !hasReceivedPlaybackProgress && blackScreenWatchdog === null) {
+          blackScreenWatchdog = setTimeout(() => {
+            blackScreenWatchdog = null;
+            if (
+              !isMounted ||
+              driverRef.current !== driver ||
+              fallbackTriggered ||
+              hasReceivedPlaybackProgress ||
+              playerStateRef.current !== 'playing' ||
+              isDocumentHiddenRef.current
+            ) {
+              return;
+            }
+            console.warn('[PlayerScreen] Playing state with 0ms progress for 8s (black screen); recovering');
+            driver.destroy();
+            if (
+              tryNextPlaybackMethod({
+                reason: 'No video progress after 8s (black screen)',
+              })
+            ) {
+              return;
+            }
+            emitPlaybackIssue({
+              severity: 'error',
+              errorCode: 'PLAYBACK_STALL_BLACK_SCREEN',
+              message: 'No video progress after 8s (black screen)',
+            });
+            setPlayerState('error');
+            playerStateRef.current = 'error';
+            setPlaybackError({
+              message: 'Playback started with no video progress (black screen). Try retrying or switching playback mode.',
+              streamUrl,
+              driverName: driver.name || (effectiveForceHtml5 ? 'HTML5 Video' : 'Tizen AVPlay'),
+            });
+          }, 8000);
+        }
+      } else if (state === 'paused' || state === 'ended' || state === 'error') {
+        clearBlackScreenWatchdog();
       }
       if (state === 'playing' || state === 'paused') {
         markDriverReady();
@@ -2078,6 +2240,7 @@ export function PlayerScreen({
     driver.onError((err) => {
       if (!isMounted || driverRef.current !== driver || fallbackTriggered) return;
       clearTimeout(bufferWatchdog);
+      clearBlackScreenWatchdog();
       pauseAfterRestoreRef.current = false;
       restoreResumeMsRef.current = null;
       const errMsg = err || 'Playback failed';
@@ -2124,6 +2287,14 @@ export function PlayerScreen({
         setUseHls(true);
         setHlsSeekOffsetMs(failedTargetMs);
         setReloadKey((k) => k + 1);
+      } else {
+        emitPlaybackIssue({
+          severity: 'error',
+          errorCode: 'DIRECT_SEEK_FAILED',
+          overrideStage: 'seek',
+          overrideTargetMs: failedTargetMs,
+          message: `Seek to ${Math.floor(failedTargetMs / 1000)}s failed (HLS fallback unavailable)`,
+        });
       }
     });
 
@@ -2192,6 +2363,13 @@ export function PlayerScreen({
     // Pre-flight stream check to catch missing media files (HTTP 404) gracefully
     const probeStream = async () => {
       try {
+        if (isHls && pendingHlsCleanupRef.current) {
+          await Promise.race([
+            pendingHlsCleanupRef.current,
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+          if (!isMounted) return;
+        }
         // An HLS probe must not be aborted: the server creates (and keeps) an ffmpeg transcode
         // session as soon as it receives the request, and we need its id to release it again.
         const probeRes = await fetch(streamUrl, {
@@ -2349,6 +2527,7 @@ export function PlayerScreen({
       isDriverReadyRef.current = false;
       probeAbortController.abort();
       clearTimeout(bufferWatchdog);
+      clearBlackScreenWatchdog();
 
       const releaseDriver = () => {
         if (activeHlsSessionId) {
@@ -2727,8 +2906,6 @@ export function PlayerScreen({
         return;
       }
 
-      resetOsdTimer();
-
       if (!isModalOpen && !e.defaultPrevented && autoAdvanceCountdownRef.current !== null) {
         if (code === TVKeys.ENTER || e.key === 'Enter') {
           e.preventDefault();
@@ -2817,6 +2994,13 @@ export function PlayerScreen({
       } else if (!isModalOpen && (code === TVKeys.DOWN || e.key === 'ArrowDown')) {
         if (isAudioModeRef.current) return;
         e.preventDefault();
+        if (!showOSDRef.current) {
+          osdFocusedItemRef.current = 'progress';
+          setOsdFocusedItem('progress');
+          resetOsdTimer();
+          return;
+        }
+        resetOsdTimer();
         if (osdFocusedItemRef.current === 'progress') {
           const controls = getOsdControls();
           if (controls.length > 0) {
@@ -2828,16 +3012,20 @@ export function PlayerScreen({
       } else if (!isModalOpen && (code === TVKeys.UP || e.key === 'ArrowUp')) {
         if (isAudioModeRef.current) return;
         e.preventDefault();
-        if (osdFocusedItemRef.current !== 'progress') {
-          osdFocusedItemRef.current = 'progress';
-          setOsdFocusedItem('progress');
+        if (showOSDRef.current) {
+          resetOsdTimer();
+          if (osdFocusedItemRef.current !== 'progress') {
+            osdFocusedItemRef.current = 'progress';
+            setOsdFocusedItem('progress');
+          }
         }
       } else if (code === TVKeys.ENTER || e.key === 'Enter') {
         if (isAudioModeRef.current || e.defaultPrevented || isModalOpen) {
           return;
         }
-        if (osdFocusedItemRef.current !== 'progress') {
+        if (showOSDRef.current && osdFocusedItemRef.current !== 'progress') {
           e.preventDefault();
+          resetOsdTimer();
           if (osdFocusedItemRef.current === 'prev' && hasPreviousRef.current && onPreviousRef.current) {
             autoAdvanceDismissedRef.current = true;
             setAutoAdvanceCountdown(null);
@@ -2861,17 +3049,14 @@ export function PlayerScreen({
           commitPendingSeekRef.current();
           return;
         }
-        if (playerStateRef.current === 'playing') {
-          driverRef.current?.pause();
-        } else {
-          driverRef.current?.play();
-        }
+        handleTogglePlayPause();
       } else if (code === TVKeys.LEFT || e.key === 'ArrowLeft') {
         if (isAudioModeRef.current || isModalOpen) {
           return;
         }
-        if (osdFocusedItemRef.current !== 'progress') {
+        if (showOSDRef.current && osdFocusedItemRef.current !== 'progress') {
           e.preventDefault();
+          resetOsdTimer();
           const controls = getOsdControls();
           const idx = controls.indexOf(osdFocusedItemRef.current);
           if (idx > 0) {
@@ -2888,8 +3073,9 @@ export function PlayerScreen({
         if (isAudioModeRef.current || isModalOpen) {
           return;
         }
-        if (osdFocusedItemRef.current !== 'progress') {
+        if (showOSDRef.current && osdFocusedItemRef.current !== 'progress') {
           e.preventDefault();
+          resetOsdTimer();
           const controls = getOsdControls();
           const idx = controls.indexOf(osdFocusedItemRef.current);
           if (idx >= 0 && idx < controls.length - 1) {
@@ -3103,6 +3289,28 @@ export function PlayerScreen({
         />
       )}
 
+      {!isAudioMode && playbackFeedback && (
+        <div
+          data-testid="player-center-feedback"
+          data-feedback={playbackFeedback}
+          className="absolute inset-0 flex items-center justify-center pointer-events-none z-30"
+        >
+          <div
+            className="w-24 h-24 rounded-full flex items-center justify-center shadow-2xl"
+            style={{
+              backgroundColor: 'rgba(13, 14, 21, 0.62)',
+              border: '2px solid rgba(245, 229, 229, 0.22)',
+            }}
+          >
+            {playbackFeedback === 'pause' ? (
+              <Pause className="w-11 h-11 text-white fill-white" />
+            ) : (
+              <Play className="w-11 h-11 text-white fill-white" style={{ marginLeft: '4px' }} />
+            )}
+          </div>
+        </div>
+      )}
+
       <SubtitleModal
         isOpen={isSubtitleModalOpen}
         itemId={itemId}
@@ -3116,6 +3324,12 @@ export function PlayerScreen({
         onSubtitleDownloaded={(track) => {
           setSubtitles((prev) => [...prev, track]);
           handleSelectSubtitle(track.id, track);
+        }}
+        onSubtitleDeleted={(subtitleId) => {
+          setSubtitles((prev) => prev.filter((s) => s.id !== subtitleId));
+          if (selectedSubtitleId === subtitleId) {
+            handleSelectSubtitle(null);
+          }
         }}
         settings={subtitleSettings}
         onChangeSettings={handleChangeSubtitleSettings}

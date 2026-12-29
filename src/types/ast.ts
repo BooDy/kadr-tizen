@@ -18,6 +18,7 @@ export interface CardViewModel {
   season?: number;
   episode?: number;
   is_favorite?: boolean;
+  duration_seconds?: number;
   added_at?: number;
 }
 
@@ -57,10 +58,24 @@ export interface GridWidgetNode {
   total_count?: number;
 }
 
+export interface DenseListWidgetNode {
+  type: 'dense_list';
+  id: string;
+  title: string;
+  binding?: {
+    macro_type: string | Record<string, unknown>;
+    limit?: number;
+  };
+  items?: CardViewModel[];
+  next_cursor?: string;
+  total_count?: number;
+}
+
 export type WidgetNode =
   | HeroBannerWidgetNode
   | CarouselWidgetNode
-  | GridWidgetNode;
+  | GridWidgetNode
+  | DenseListWidgetNode;
 
 export interface ScreenLayout {
   id: string;

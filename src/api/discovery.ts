@@ -34,7 +34,12 @@ export async function probeSubnet(baseSubnet: string, port = 8492): Promise<Disc
       const url = `http://${ip}:${port}`;
       const server = await verifyServer(url, 1200);
       if (server) {
-        discovered.push({ url, name: server.name, server_id: server.server_id });
+        discovered.push({
+          url,
+          name: server.name,
+          server_id: server.server_id,
+          ...(server.setup_completed === false ? { setup_completed: false } : {}),
+        });
       }
     });
     await Promise.all(promises);
@@ -49,7 +54,12 @@ export async function discoverLocalServers(): Promise<DiscoveredServer[]> {
   // Check localhost first (common for testing)
   const local = await verifyServer('http://localhost:8492', 500);
   if (local) {
-    discovered.push({ url: 'http://localhost:8492', name: local.name, server_id: local.server_id });
+    discovered.push({
+      url: 'http://localhost:8492',
+      name: local.name,
+      server_id: local.server_id,
+      ...(local.setup_completed === false ? { setup_completed: false } : {}),
+    });
   }
 
   // Tizen Network API to get device IP

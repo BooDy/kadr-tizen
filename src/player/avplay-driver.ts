@@ -260,6 +260,8 @@ export class TizenAvplayDriver implements PlayerDriver {
   private isPreparing = false;
   private isSeeking = false;
   private seekSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightSeekTargetMs: number | null = null;
+  private inFlightSeekOnComplete?: () => void;
   private queuedSeek: { targetMs: number; onComplete?: () => void } | null = null;
   private awaitingHlsStartSync = false;
   private selectedAudioIndex = 0;
@@ -410,6 +412,8 @@ export class TizenAvplayDriver implements PlayerDriver {
 
   private clearSeekInFlight(): void {
     this.isSeeking = false;
+    this.inFlightSeekTargetMs = null;
+    this.inFlightSeekOnComplete = undefined;
     if (this.seekSafetyTimer !== null) {
       clearTimeout(this.seekSafetyTimer);
       this.seekSafetyTimer = null;
@@ -423,7 +427,14 @@ export class TizenAvplayDriver implements PlayerDriver {
     this.seekSafetyTimer = setTimeout(() => {
       this.seekSafetyTimer = null;
       if (this.isSeeking && !this.isDestroyed) {
-        this.isSeeking = false;
+        const timedOutTarget = this.inFlightSeekTargetMs;
+        const timedOutComplete = this.inFlightSeekOnComplete;
+        this.clearSeekInFlight();
+        if (timedOutTarget !== null) {
+          console.warn(`[AVPlay] seekTo(${timedOutTarget}ms) timed out after 5s`);
+          this.seekFailCallback?.(timedOutTarget);
+        }
+        timedOutComplete?.();
         this.flushQueuedSeek();
       }
     }, 5000);
@@ -686,41 +697,40 @@ export class TizenAvplayDriver implements PlayerDriver {
         if (readySeekTarget !== null && typeof avplay.seekTo === 'function') {
           this.isSeeking = true;
           this.armSeekSafetyTimer();
+          let readySeekSettled = false;
+          const finishReadySeek = (succeeded: boolean, err?: any) => {
+            if (readySeekSettled || this.isDestroyed || this.isSuspended) return;
+            readySeekSettled = true;
+            clearTimeout(readySeekWatchdog);
+            this.clearSeekInFlight();
+            if (succeeded) {
+              this.currentTimeMs = readySeekTarget;
+              readyOnComplete?.();
+              beginPlay();
+              this.flushQueuedSeek();
+            } else {
+              console.warn('[AVPlay] seekTo in READY state failed/timed out, starting play:', err);
+              beginPlay();
+              if (readySeekTarget > 0) {
+                this.executeSeek(readySeekTarget, readyOnComplete);
+              } else {
+                readyOnComplete?.();
+                this.flushQueuedSeek();
+              }
+            }
+          };
+          const readySeekWatchdog = setTimeout(() => {
+            finishReadySeek(false, 'READY seekTo timeout after 3.5s');
+          }, 3500);
           try {
             avplay.seekTo(
               readySeekTarget,
-              () => {
-                if (this.isDestroyed || this.isSuspended) return;
-                this.clearSeekInFlight();
-                this.currentTimeMs = readySeekTarget;
-                readyOnComplete?.();
-                beginPlay();
-                this.flushQueuedSeek();
-              },
-              (err: any) => {
-                if (this.isDestroyed || this.isSuspended) return;
-                this.clearSeekInFlight();
-                console.warn('[AVPlay] seekTo in READY state failed, retrying after play:', err);
-                beginPlay();
-                if (readySeekTarget > 0) {
-                  this.executeSeek(readySeekTarget, readyOnComplete);
-                } else {
-                  readyOnComplete?.();
-                  this.flushQueuedSeek();
-                }
-              }
+              () => finishReadySeek(true),
+              (err: any) => finishReadySeek(false, err)
             );
             return;
           } catch (e) {
-            this.clearSeekInFlight();
-            console.warn('[AVPlay] seekTo in READY exception, retrying after play:', e);
-            beginPlay();
-            if (readySeekTarget > 0) {
-              this.executeSeek(readySeekTarget, readyOnComplete);
-            } else {
-              readyOnComplete?.();
-              this.flushQueuedSeek();
-            }
+            finishReadySeek(false, e);
             return;
           }
         }
@@ -897,10 +907,12 @@ export class TizenAvplayDriver implements PlayerDriver {
     }
 
     this.isSeeking = true;
+    this.inFlightSeekTargetMs = targetMs;
+    this.inFlightSeekOnComplete = onComplete;
     this.armSeekSafetyTimer();
 
     const finishSeek = (succeeded: boolean) => {
-      if (this.isDestroyed || this.isSuspended) return;
+      if (!this.isSeeking || this.isDestroyed || this.isSuspended) return;
       this.clearSeekInFlight();
       if (succeeded) {
         this.currentTimeMs = targetMs;

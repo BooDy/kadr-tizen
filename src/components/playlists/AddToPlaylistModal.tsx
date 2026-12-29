@@ -21,6 +21,7 @@ import {
 import { ApiClient } from '../../api/client';
 import {
   fetchPlaylists,
+  isPlaylistLocked,
   addPlaylistItems,
   createPlaylist,
   PlaylistSummary,
@@ -330,7 +331,7 @@ export function AddToPlaylistModal({
     fetchPlaylists(client, containsId)
       .then((list) => {
         if (cancelled) return;
-        const safeList = Array.isArray(list) ? list : [];
+        const safeList = (Array.isArray(list) ? list : []).filter((p) => !isPlaylistLocked(p));
         setPlaylists(safeList);
         const editable = safeList.filter((p) => p.is_editable);
         if (editable.length === 0) {
